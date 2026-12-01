@@ -180,6 +180,32 @@
           "compatibility": {
             "cacheFormat": "anthropic"
           }
+        },
+        "vertex_ai/gemini-4-neon": {
+          "name": "Gemini 4 Neon (gateway)",
+          "limit": {
+            "context": 1048576,
+            "output": 65536
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          }
         }
       }
     }
