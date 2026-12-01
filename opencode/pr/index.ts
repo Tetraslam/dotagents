@@ -13,7 +13,7 @@ import { execFile } from "node:child_process"
 //                   resolves a batch of them, confirming each resolution.
 //
 // Options:
-//   ignore   regex source for check names to ignore. Default "^owners$".
+//   ignore   regex source for check names to ignore. Default "^(owners|human merge)$".
 //   require  { "<owner>/<repo>": ["Check name", ...] }: checks that must
 //            appear on the head before it can count as finished, so a PR
 //            whose reviewer check has not been created yet is not reported
@@ -67,7 +67,7 @@ export default Plugin.define({
   id: "dotagents.pr",
   async setup(ctx) {
     const options = (ctx.options ?? {}) as Options
-    const ignore = new RegExp(options.ignore ?? "^owners$", "i")
+    const ignore = new RegExp(options.ignore ?? "^(owners|human merge)$", "i")
 
     // The session's directory, so `gh` can infer the repository from it.
     const directoryOf = async (sessionID: string) => {
