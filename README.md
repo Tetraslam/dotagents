@@ -27,14 +27,14 @@ The agent should:
 
 | agent | model | on the gateway |
 | --- | --- | --- |
-| explore | `openai/gpt-6.1-terra` | `litellm/aire/ds-v4.1-flash` |
-| general | `openai/gpt-6.1-terra` | `litellm/aire/ds-v4.1-flash` |
+| explore | `openai/gpt-6.2-sol` | `litellm/aire/ds-v4.1-flash` |
+| general | `openai/gpt-6.2-sol` | `litellm/aire/ds-v4.1-flash` |
 | title | `openai/gpt-6-luna` | `litellm/aire/ds-v4.1-flash` |
 | superagent | `claude-agent/opus` | |
 | researcher | `openai/gpt-6.2-astra` | |
 | astra | `openai/gpt-6.2-astra` | |
 | neon | `google/gemini-4-neon` | |
-| watcher | `openai/gpt-6.1-terra` | |
+| watcher | `openai/gpt-6.2-sol` | |
 | fable | `claude-agent/fable` | |
 
 The `gateway-routes` plugin probes the gateway once a minute and switches the first three agents between columns, so the same config works on and off the gateway's network. It only sees built-in agents, and an agent's `model` set in `opencode.json` or an agent file wins over it, so routed agents leave `model` unset. Change routes in the plugin's `agents` option.

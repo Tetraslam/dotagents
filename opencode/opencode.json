@@ -26,11 +26,11 @@
         "agents": {
           "explore": {
             "gateway": "litellm/aire/ds-v4.1-flash",
-            "fallback": "openai/gpt-6.1-terra"
+            "fallback": "openai/gpt-6.2-sol"
           },
           "general": {
             "gateway": "litellm/aire/ds-v4.1-flash",
-            "fallback": "openai/gpt-6.1-terra"
+            "fallback": "openai/gpt-6.2-sol"
           },
           "title": {
             "gateway": "litellm/aire/ds-v4.1-flash",
