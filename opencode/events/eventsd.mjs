@@ -119,6 +119,137 @@ function readJsonBody(req) {
   })
 }
 
+function renderConsole(token) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eventsd · trigger</title>
+<style>
+:root {
+  --bg: #141413; --panel: #1d1d1b; --border: #2e2e2a; --text: #ecebe6;
+  --muted: #8b8a82; --accent: #e05a2b; --ok: #46b872;
+  --mono: ui-monospace, "Commit Mono", "FiraCode Nerd Font", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 14px/1.4 Inter, system-ui, sans-serif; display: grid; place-items: center;
+}
+.chassis {
+  width: min(380px, calc(100vw - 32px)); background: var(--panel);
+  border: 1px solid var(--border); border-radius: 16px; padding: 24px;
+  box-shadow: 0 24px 60px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.05);
+  display: flex; flex-direction: column; gap: 14px;
+}
+.head {
+  display: flex; align-items: center; justify-content: space-between;
+  font: 11px/1 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+}
+.led-wrap { display: inline-flex; align-items: center; gap: 7px; }
+.led { width: 8px; height: 8px; border-radius: 50%; background: #444; transition: background 140ms ease; }
+.led.live { background: var(--ok); box-shadow: 0 0 10px rgba(70,184,114,0.65); }
+.led.err { background: #e04242; box-shadow: 0 0 10px rgba(224,66,66,0.65); }
+input {
+  width: 100%; background: #121211; border: 1px solid var(--border); border-radius: 8px;
+  padding: 9px 12px; color: var(--text); font: 13px/1.4 var(--mono); outline: none;
+}
+input:focus { border-color: var(--accent); }
+input::placeholder { color: #5b5a54; }
+.pad-well { background: #0e0e0d; border: 1px solid #262623; border-radius: 14px; padding: 10px; }
+button.trigger {
+  width: 100%; height: 88px; border: none; border-radius: 10px;
+  background: linear-gradient(180deg, #eb6636 0%, #d44d1f 100%); color: #fff;
+  font: 600 15px/1 var(--mono); letter-spacing: 0.04em; text-transform: uppercase; cursor: pointer;
+  box-shadow: 0 6px 0 #8c2e0e, 0 10px 24px rgba(224,90,43,0.28), inset 0 1px 0 rgba(255,255,255,0.25);
+  transition: transform 70ms ease, box-shadow 70ms ease, filter 120ms ease;
+}
+button.trigger:hover { filter: brightness(1.06); }
+button.trigger:active, button.trigger.pressed {
+  transform: translateY(5px);
+  box-shadow: 0 1px 0 #8c2e0e, 0 3px 10px rgba(224,90,43,0.2), inset 0 1px 0 rgba(255,255,255,0.18);
+}
+.log {
+  min-height: 44px; background: #121211; border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px 12px; font: 11px/1.5 var(--mono); color: var(--muted); white-space: pre-wrap; word-break: break-word;
+}
+.log.ok { color: #b9e4c9; }
+.log.err { color: #f0a1a1; }
+</style>
+</head>
+<body>
+<div class="chassis">
+  <div class="head">
+    <span>eventsd · loopback</span>
+    <span class="led-wrap"><span class="led" id="led"></span><span id="status">checking</span></span>
+  </div>
+  <input id="topic" type="text" value="demo.button" aria-label="Topic">
+  <input id="note" type="text" placeholder="optional message to send..." autocomplete="off">
+  <div class="pad-well"><button class="trigger" id="btn">Emit Signal</button></div>
+  <div class="log" id="log">ready · click or press Enter</div>
+</div>
+<script>
+const TOKEN = ${JSON.stringify(token)};
+const led = document.getElementById("led");
+const statusEl = document.getElementById("status");
+const btn = document.getElementById("btn");
+const topicEl = document.getElementById("topic");
+const noteEl = document.getElementById("note");
+const log = document.getElementById("log");
+let clicks = 0;
+
+async function checkHealth() {
+  try {
+    const r = await fetch("/health");
+    const d = await r.json();
+    if (d.ok) {
+      led.className = "led live";
+      statusEl.textContent = d.streams + " stream" + (d.streams === 1 ? "" : "s");
+    }
+  } catch (e) {
+    led.className = "led err";
+    statusEl.textContent = "offline";
+  }
+}
+
+async function fire() {
+  btn.disabled = true; btn.classList.add("pressed");
+  const t0 = performance.now();
+  clicks += 1;
+  try {
+    const r = await fetch("/emit", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-events-token": TOKEN },
+      body: JSON.stringify({
+        topic: topicEl.value.trim() || "demo.button",
+        data: { clicks, note: noteEl.value.trim() || undefined },
+      }),
+    });
+    const d = await r.json();
+    const ms = Math.round(performance.now() - t0);
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+    log.className = "log ok";
+    log.textContent = "sent " + d.event.id + " (#" + d.event.seq + ") · " + ms + "ms · delivered to " + d.delivered + " stream" + (d.delivered === 1 ? "" : "s");
+    noteEl.value = "";
+    led.className = "led live";
+    statusEl.textContent = "sent #" + clicks;
+  } catch (e) {
+    log.className = "log err";
+    log.textContent = "failed: " + e.message;
+  } finally {
+    setTimeout(() => { btn.classList.remove("pressed"); btn.disabled = false; }, 120);
+  }
+}
+
+btn.addEventListener("click", fire);
+noteEl.addEventListener("keydown", (e) => { if (e.key === "Enter") fire(); });
+checkHealth();
+</script>
+</body>
+</html>`
+}
+
 function sendJson(res, status, body, extraHeaders = {}) {
   const payload = JSON.stringify(body)
   res.writeHead(status, {
@@ -423,6 +554,18 @@ export function createEventBus(options = {}) {
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1")
+
+    if (url.pathname === "/" && req.method === "GET") {
+      const pageTok = mintToken({ topic: "*", source: "eventsd-ui", ttlMs: 12 * 3_600_000 })
+      const html = renderConsole(pageTok.token)
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-length": Buffer.byteLength(html),
+        "cache-control": "no-store",
+      })
+      res.end(html)
+      return
+    }
 
     if (url.pathname === "/mcp") {
       return handleMcp(req, res)
