@@ -23,6 +23,7 @@
       "package": "./gateway-routes",
       "options": {
         "health": "{file:~/.config/opencode/litellm-url}/health/liveliness",
+        "interval": 15000,
         "agents": {
           "explore": {
             "gateway": "litellm/aire/ds-v4.1-flash",
@@ -89,7 +90,9 @@
       ],
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
-        "baseURL": "{file:~/.config/opencode/litellm-url}/v1"
+        "baseURL": "{file:~/.config/opencode/litellm-url}/v1",
+        "headerTimeout": 90000,
+        "chunkTimeout": 120000
       },
       "models": {
         "aire/ds-v4.1-flash": {
