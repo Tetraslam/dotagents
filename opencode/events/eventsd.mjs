@@ -1,0 +1,460 @@
+#!/usr/bin/env node
+// eventsd — tiny local MCP Events (2026-07-28 / SEP-3415) event bus for OpenCode V2.
+//
+// Producers push events via HTTP (`POST /emit`) or the `emit` CLI.
+// OpenCode connects at `http://127.0.0.1:4731/mcp` and subscribes via native
+// event-triggered automations (`trigger: { type: "event", server: "events", event: "signal", args: { topic: "..." } }`).
+//
+// Zero runtime dependencies. Node 24+.
+
+import { randomUUID } from "node:crypto"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
+import { homedir } from "node:os"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
+const HEARTBEAT_MS = 25_000
+const MAX_BODY_BYTES = 256 * 1024
+const MAX_RING = 2_000
+
+const EVENT_TYPES = [
+  {
+    name: "signal",
+    description:
+      'Local event emitted via POST /emit, the `emit` CLI, or the `events.emit` tool. Filter with `topic` (exact or `*` glob, e.g. "printer.*", "post.urgent") and/or `source`.',
+    delivery: ["push"],
+    inputSchema: {
+      type: "object",
+      properties: {
+        topic: {
+          type: "string",
+          description: 'Exact topic or wildcard pattern (e.g. "printer.*", "post.urgent"). Omit to receive all topics.',
+        },
+        source: {
+          type: "string",
+          description: "Optional exact producer/source name filter.",
+        },
+      },
+      additionalProperties: false,
+    },
+    payloadSchema: {
+      type: "object",
+      properties: {
+        topic: { type: "string" },
+        source: { type: "string" },
+        data: { type: "object" },
+      },
+      required: ["topic", "data"],
+    },
+  },
+]
+
+const TOOLS = [
+  {
+    name: "emit",
+    description: "Emit a local event onto the bus, immediately waking any matching OpenCode event automation.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        topic: { type: "string", description: 'Dot-separated event topic, e.g. "printer.done" or "post.urgent".' },
+        data: { type: "object", description: "Arbitrary JSON payload for subscribers." },
+        source: { type: "string", description: "Optional producer label (e.g. repo or daemon name)." },
+      },
+      required: ["topic"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "recent",
+    description: "List recent events on the local bus, optionally filtered by topic glob or source.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        topic: { type: "string", description: 'Optional exact topic or wildcard (e.g. "printer.*").' },
+        source: { type: "string", description: "Optional producer filter." },
+        limit: { type: "integer", minimum: 1, maximum: 200, description: "Max events to return (default 20)." },
+      },
+      additionalProperties: false,
+    },
+  },
+]
+
+export function matchTopic(pattern, topic) {
+  if (!pattern || pattern === "*" || pattern === "**") return true
+  if (!pattern.includes("*")) return pattern === topic
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")
+  return new RegExp(`^${escaped}$`).test(topic)
+}
+
+export function parseCursor(cursor) {
+  if (typeof cursor !== "string") return null
+  const m = cursor.match(/^c(\d+)$/)
+  return m ? Number(m[1]) : null
+}
+
+function readJsonBody(req) {
+  return new Promise((resolveBody, reject) => {
+    const chunks = []
+    let total = 0
+    req.on("data", (chunk) => {
+      total += chunk.length
+      if (total > MAX_BODY_BYTES) {
+        req.destroy()
+        reject(new Error("Request body too large"))
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on("end", () => {
+      if (!chunks.length) return resolveBody({})
+      try {
+        resolveBody(JSON.parse(Buffer.concat(chunks).toString("utf8")))
+      } catch {
+        reject(new Error("Invalid JSON body"))
+      }
+    })
+    req.on("error", reject)
+  })
+}
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(payload),
+  })
+  res.end(payload)
+}
+
+function sseLine(msg) {
+  return `data: ${JSON.stringify({ jsonrpc: "2.0", ...msg })}\n\n`
+}
+
+export function createEventBus(options = {}) {
+  const statePath =
+    options.statePath ??
+    join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "eventsd", "events.jsonl")
+  const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS
+  const startedAt = Date.now()
+
+  let seq = 0
+  const ring = []
+  const streams = new Set()
+
+  if (statePath && existsSync(statePath)) {
+    const lines = readFileSync(statePath, "utf8").split("\n").filter(Boolean)
+    const kept = lines.slice(-MAX_RING)
+    for (const line of kept) {
+      try {
+        const ev = JSON.parse(line)
+        if (typeof ev.seq === "number" && ev.topic) {
+          ring.push(ev)
+          if (ev.seq > seq) seq = ev.seq
+        }
+      } catch {}
+    }
+    if (lines.length > MAX_RING * 2) {
+      writeFileSync(statePath, kept.join("\n") + "\n", "utf8")
+    }
+  }
+
+  function persist(record) {
+    if (!statePath) return
+    mkdirSync(dirname(statePath), { recursive: true })
+    appendFileSync(statePath, JSON.stringify(record) + "\n", "utf8")
+  }
+
+  function matchesFilter(record, filter) {
+    if (filter.topic && !matchTopic(filter.topic, record.topic)) return false
+    if (filter.source && record.source !== filter.source) return false
+    return true
+  }
+
+  function toMcpEvent(record) {
+    return {
+      eventId: record.id,
+      name: "signal",
+      timestamp: record.timestamp,
+      data: {
+        topic: record.topic,
+        source: record.source,
+        data: record.data,
+      },
+      cursor: `c${record.seq}`,
+    }
+  }
+
+  function emit({ topic, data = {}, source = "local", id }) {
+    if (typeof topic !== "string" || !topic.trim()) {
+      throw new Error("`topic` must be a non-empty string")
+    }
+    if (data !== null && (typeof data !== "object" || Array.isArray(data))) {
+      throw new Error("`data` must be a JSON object")
+    }
+    seq += 1
+    const record = {
+      seq,
+      id: typeof id === "string" && id.trim() ? id.trim() : `ev_${randomUUID().slice(0, 12)}`,
+      topic: topic.trim(),
+      source: typeof source === "string" && source.trim() ? source.trim() : "local",
+      timestamp: new Date().toISOString(),
+      data: data ?? {},
+    }
+    ring.push(record)
+    if (ring.length > MAX_RING) ring.shift()
+    persist(record)
+
+    const mcpEv = toMcpEvent(record)
+    let delivered = 0
+    for (const s of streams) {
+      if (matchesFilter(record, s.filter)) {
+        s.send("notifications/events/event", mcpEv)
+        delivered += 1
+      }
+    }
+    return { record, delivered }
+  }
+
+  function recent({ topic, source, limit = 20 } = {}) {
+    const cap = Math.max(1, Math.min(200, Number(limit) || 20))
+    const filter = { topic, source }
+    const out = []
+    for (let i = ring.length - 1; i >= 0 && out.length < cap; i--) {
+      if (matchesFilter(ring[i], filter)) out.push(ring[i])
+    }
+    return out.reverse()
+  }
+
+  function openMcpStream(req, res, rpcId, params) {
+    const eventName = params?.name
+    if (eventName && eventName !== "signal") {
+      return sendJson(res, 200, {
+        jsonrpc: "2.0",
+        id: rpcId,
+        error: { code: -32023, message: `Unknown event type: ${eventName}` },
+      })
+    }
+
+    const rawArgs = params?.arguments ?? params?.args ?? {}
+    const filter = {
+      topic: typeof rawArgs.topic === "string" && rawArgs.topic.trim() ? rawArgs.topic.trim() : null,
+      source: typeof rawArgs.source === "string" && rawArgs.source.trim() ? rawArgs.source.trim() : null,
+    }
+    const meta = { [SUBSCRIPTION_ID]: rpcId }
+
+    const reqCursor = parseCursor(params?.cursor)
+    const oldestSeq = ring.length ? ring[0].seq : seq + 1
+    const truncated = reqCursor !== null && reqCursor < oldestSeq - 1
+    const maxAgeMs = typeof params?.maxAgeMs === "number" && params.maxAgeMs > 0 ? params.maxAgeMs : null
+    const minTs = maxAgeMs ? Date.now() - maxAgeMs : 0
+
+    res.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    })
+
+    const send = (method, payload) => {
+      if (res.writableEnded || res.destroyed) return
+      res.write(sseLine({ method, params: { ...payload, _meta: meta } }))
+    }
+
+    // 1. Announce active stream with authoritative heartbeat grant
+    send("notifications/events/active", {
+      cursor: reqCursor !== null ? `c${reqCursor}` : `c${seq}`,
+      truncated,
+      heartbeatMs,
+    })
+
+    // 2. Replay missed events strictly after the client's cursor
+    if (reqCursor !== null) {
+      for (const record of ring) {
+        if (record.seq <= reqCursor) continue
+        if (minTs && Date.parse(record.timestamp) < minTs) continue
+        if (matchesFilter(record, filter)) {
+          send("notifications/events/event", toMcpEvent(record))
+        }
+      }
+    }
+
+    const timer = setInterval(() => {
+      send("notifications/events/heartbeat", { cursor: `c${seq}` })
+    }, heartbeatMs)
+    timer.unref?.()
+
+    const handle = { filter, send, close: () => res.end() }
+    streams.add(handle)
+
+    const cleanup = () => {
+      clearInterval(timer)
+      streams.delete(handle)
+    }
+    req.on("close", cleanup)
+    res.on("close", cleanup)
+    res.on("error", cleanup)
+  }
+
+  async function handleMcp(req, res) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { allow: "POST" })
+      res.end()
+      return
+    }
+
+    let msg
+    try {
+      msg = await readJsonBody(req)
+    } catch (err) {
+      return sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: err.message } })
+    }
+
+    // Notifications (no id) get 202 Accepted
+    if (msg.id === undefined) {
+      res.writeHead(202)
+      res.end()
+      return
+    }
+
+    const reply = (result) => sendJson(res, 200, { jsonrpc: "2.0", id: msg.id, result: { resultType: "complete", ...result } })
+    const fail = (code, message) => sendJson(res, 200, { jsonrpc: "2.0", id: msg.id, error: { code, message } })
+
+    switch (msg.method) {
+      case "server/discover":
+        return reply({
+          _meta: { "io.modelcontextprotocol/serverInfo": { name: "events", version: "1.0.0" } },
+          supportedVersions: ["2026-07-28"],
+          capabilities: {
+            tools: {},
+            extensions: { "io.modelcontextprotocol/events": {} },
+          },
+        })
+
+      case "initialize":
+        return sendJson(res, 200, {
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: {
+            protocolVersion: "2025-06-18",
+            serverInfo: { name: "events", version: "1.0.0" },
+            capabilities: { tools: {} },
+          },
+        })
+
+      case "ping":
+        return reply({})
+
+      case "tools/list":
+        return reply({ tools: TOOLS, ttlMs: 300_000, cacheScope: "private" })
+
+      case "tools/call": {
+        const name = msg.params?.name
+        const args = msg.params?.arguments ?? {}
+        try {
+          if (name === "emit") {
+            const { record, delivered } = emit(args)
+            return reply({
+              content: [{ type: "text", text: JSON.stringify({ ...record, delivered }) }],
+            })
+          }
+          if (name === "recent") {
+            const items = recent(args)
+            return reply({
+              content: [{ type: "text", text: JSON.stringify({ seq, events: items }) }],
+            })
+          }
+          return fail(-32601, `Unknown tool: ${name}`)
+        } catch (err) {
+          return reply({
+            isError: true,
+            content: [{ type: "text", text: err.message }],
+          })
+        }
+      }
+
+      case "events/list":
+        return reply({ events: EVENT_TYPES })
+
+      case "events/stream":
+        return openMcpStream(req, res, msg.id, msg.params ?? {})
+
+      default:
+        return fail(-32601, `Method not found: ${msg.method}`)
+    }
+  }
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1")
+
+    if (url.pathname === "/mcp") {
+      return handleMcp(req, res)
+    }
+
+    if (url.pathname === "/health" && req.method === "GET") {
+      return sendJson(res, 200, {
+        ok: true,
+        seq,
+        buffered: ring.length,
+        streams: streams.size,
+        uptimeMs: Date.now() - startedAt,
+      })
+    }
+
+    if (url.pathname === "/emit" && req.method === "POST") {
+      try {
+        const body = await readJsonBody(req)
+        const { record, delivered } = emit(body)
+        return sendJson(res, 200, { ok: true, event: record, delivered })
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message })
+      }
+    }
+
+    if (url.pathname === "/events" && req.method === "GET") {
+      const items = recent({
+        topic: url.searchParams.get("topic") || undefined,
+        source: url.searchParams.get("source") || undefined,
+        limit: url.searchParams.get("limit") || 20,
+      })
+      return sendJson(res, 200, { seq, events: items })
+    }
+
+    sendJson(res, 404, { error: "not found" })
+  })
+
+  // Keep SSE event streams open indefinitely
+  server.requestTimeout = 0
+  server.headersTimeout = 0
+  server.keepAliveTimeout = 0
+
+  return {
+    server,
+    emit,
+    recent,
+    streams: () => streams.size,
+    close: () =>
+      new Promise((done) => {
+        for (const s of streams) s.close()
+        streams.clear()
+        server.close(() => done())
+      }),
+  }
+}
+
+const isEntry =
+  Boolean(process.argv[1]) &&
+  resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1])
+
+if (isEntry) {
+  const host = process.env.EVENTS_HOST || "127.0.0.1"
+  const port = Number(process.env.EVENTS_PORT || 4731)
+  const bus = createEventBus()
+  bus.server.listen(port, host, () => {
+    console.log(`eventsd listening on http://${host}:${port} (MCP at /mcp)`)
+  })
+  const shutdown = () => bus.close().then(() => process.exit(0))
+  process.on("SIGTERM", shutdown)
+  process.on("SIGINT", shutdown)
+}

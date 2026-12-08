@@ -98,6 +98,7 @@ To pass on something you said, a session uses `tell` with `cosign: true`. In the
 - A short global working agreement
 - `critique` for an independent critic loop (evidence, references, a quality bar) until only nitpicks remain
 - `vdiff` for visual before/after and N-variant comparisons across web UI, native Rune/Omarchy apps, video, shaders, and renders, published as one self-contained optical comparator page (local or Zipline)
+- `events/` (`eventsd` + `emit` CLI + `events` skill): a tiny local MCP Events (SEP-3415) bus on `127.0.0.1:4731` that lets any local script or daemon wake OpenCode event-triggered automations instantly without polling crons
 - `distill-notes` for saving conversation insights with their reasoning, evidence, and decision status
 - `sakuga` for making and checking any media (images, video, voice, 3D, sprite sheets) from inside a session. It's a separate project with its own CLI, linked in as a skill, and isn't published yet
 - `tetracover` for README overhauls, and `xurl` for X (Twitter) API access, plus its MCP bridge (`x`, disabled until `xurl auth`)

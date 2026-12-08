@@ -1,0 +1,174 @@
+import assert from "node:assert/strict"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test from "node:test"
+import { createEventBus, matchTopic, parseCursor } from "./eventsd.mjs"
+
+test("matchTopic handles exact, prefix wildcard, and catch-all", () => {
+  assert.equal(matchTopic("printer.done", "printer.done"), true)
+  assert.equal(matchTopic("printer.done", "printer.fail"), false)
+  assert.equal(matchTopic("printer.*", "printer.layer_fail"), true)
+  assert.equal(matchTopic("printer.*", "post.urgent"), false)
+  assert.equal(matchTopic("*", "anything.at.all"), true)
+  assert.equal(matchTopic(null, "anything"), true)
+})
+
+test("parseCursor parses valid cursors and rejects invalid ones", () => {
+  assert.equal(parseCursor("c0"), 0)
+  assert.equal(parseCursor("c42"), 42)
+  assert.equal(parseCursor("bad"), null)
+  assert.equal(parseCursor(null), null)
+})
+
+async function startBus(opts = {}) {
+  const work = mkdtempSync(join(tmpdir(), "eventsd-test-"))
+  const bus = createEventBus({ statePath: join(work, "events.jsonl"), heartbeatMs: 100, ...opts })
+  await new Promise((r) => bus.server.listen(0, "127.0.0.1", r))
+  const { port } = bus.server.address()
+  return {
+    bus,
+    url: `http://127.0.0.1:${port}`,
+    cleanup: async () => {
+      await bus.close()
+      rmSync(work, { recursive: true, force: true })
+    },
+  }
+}
+
+async function rpc(url, method, params = {}, id = 1) {
+  const res = await fetch(`${url}/mcp`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+  })
+  assert.equal(res.status, 200)
+  return res.json()
+}
+
+test("MCP 2026-07-28 discovery, events/list, live push, filtering, heartbeats, and cursor replay", async () => {
+  const { url, cleanup } = await startBus({ heartbeatMs: 120 })
+  try {
+    const disc = await rpc(url, "server/discover")
+    assert.deepEqual(disc.result.supportedVersions, ["2026-07-28"])
+    assert.ok(disc.result.capabilities.extensions["io.modelcontextprotocol/events"])
+
+    const list = await rpc(url, "events/list")
+    assert.equal(list.result.events[0].name, "signal")
+    assert.deepEqual(list.result.events[0].delivery, ["push"])
+
+    // Open SSE stream subscribed to printer.*
+    const ac = new AbortController()
+    const streamRes = await fetch(`${url}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "text/event-stream" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 77,
+        method: "events/stream",
+        params: { name: "signal", arguments: { topic: "printer.*" } },
+      }),
+      signal: ac.signal,
+    })
+    assert.equal(streamRes.status, 200)
+    assert.match(streamRes.headers.get("content-type"), /text\/event-stream/)
+
+    const reader = streamRes.body.getReader()
+    const decoder = new TextDecoder()
+    const received = []
+    let buf = ""
+    const nextMsg = async () => {
+      while (true) {
+        const idx = buf.indexOf("\n\n")
+        if (idx !== -1) {
+          const chunk = buf.slice(0, idx)
+          buf = buf.slice(idx + 2)
+          const line = chunk.split("\n").find((l) => l.startsWith("data: "))
+          if (line) {
+            const msg = JSON.parse(line.slice(6))
+            received.push(msg)
+            return msg
+          }
+        }
+        const { value, done } = await reader.read()
+        if (done) throw new Error("Stream ended early")
+        buf += decoder.decode(value, { stream: true })
+      }
+    }
+
+    // 1. Active notification first
+    const active = await nextMsg()
+    assert.equal(active.method, "notifications/events/active")
+    assert.equal(active.params._meta["io.modelcontextprotocol/subscriptionId"], 77)
+    assert.equal(active.params.cursor, "c0")
+
+    // 2. Emit non-matching + matching events via HTTP /emit
+    const r1 = await fetch(`${url}/emit`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ topic: "post.urgent", source: "postd", data: { from: "alice" } }),
+    }).then((r) => r.json())
+    assert.equal(r1.delivered, 0)
+
+    const r2 = await fetch(`${url}/emit`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ topic: "printer.done", source: "athanor", data: { job: "glider-1f" } }),
+    }).then((r) => r.json())
+    assert.equal(r2.delivered, 1)
+
+    let evMsg
+    for (let i = 0; i < 5; i++) {
+      const m = await nextMsg()
+      if (m.method === "notifications/events/event") {
+        evMsg = m
+        break
+      }
+    }
+    assert.ok(evMsg, "Expected matching event notification")
+    assert.equal(evMsg.params.name, "signal")
+    assert.equal(evMsg.params.data.topic, "printer.done")
+    assert.equal(evMsg.params.data.data.job, "glider-1f")
+    assert.equal(evMsg.params.cursor, "c2")
+
+    // 3. Wait for a heartbeat
+    const hb = await nextMsg()
+    assert.equal(hb.method, "notifications/events/heartbeat")
+    ac.abort()
+
+    // 4. Cursor replay from c0 should replay post.urgent when subscribed to post.*
+    const ac2 = new AbortController()
+    const replayRes = await fetch(`${url}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 88,
+        method: "events/stream",
+        params: { name: "signal", arguments: { topic: "post.*" }, cursor: "c0" },
+      }),
+      signal: ac2.signal,
+    })
+    const rReader = replayRes.body.getReader()
+    let rBuf = ""
+    const msgs = []
+    while (msgs.length < 2) {
+      const { value, done } = await rReader.read()
+      if (done) break
+      rBuf += decoder.decode(value, { stream: true })
+      let idx
+      while ((idx = rBuf.indexOf("\n\n")) !== -1) {
+        const chunk = rBuf.slice(0, idx)
+        rBuf = rBuf.slice(idx + 2)
+        const line = chunk.split("\n").find((l) => l.startsWith("data: "))
+        if (line) msgs.push(JSON.parse(line.slice(6)))
+      }
+    }
+    ac2.abort()
+    assert.equal(msgs[0].method, "notifications/events/active")
+    assert.equal(msgs[1].method, "notifications/events/event")
+    assert.equal(msgs[1].params.data.topic, "post.urgent")
+  } finally {
+    await cleanup()
+  }
+})
