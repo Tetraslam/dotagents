@@ -172,3 +172,54 @@ test("MCP 2026-07-28 discovery, events/list, live push, filtering, heartbeats, a
     await cleanup()
   }
 })
+
+test("browser-origin /emit requires a valid scoped x-events-token minted locally", async () => {
+  const { url, cleanup } = await startBus()
+  try {
+    // Unauthenticated browser POST is rejected with 403 + CORS header
+    const unauth = await fetch(`${url}/emit`, {
+      method: "POST",
+      headers: { origin: "null", "content-type": "application/json" },
+      body: JSON.stringify({ topic: "demo.click", data: {} }),
+    })
+    assert.equal(unauth.status, 403)
+    assert.equal(unauth.headers.get("access-control-allow-origin"), "null")
+
+    // Browser origin cannot mint tokens
+    const badMint = await fetch(`${url}/tokens`, {
+      method: "POST",
+      headers: { origin: "https://evil.example", "content-type": "application/json" },
+      body: JSON.stringify({ topic: "*" }),
+    })
+    assert.equal(badMint.status, 403)
+
+    // Local caller mints token scoped to demo.*
+    const minted = await fetch(`${url}/tokens`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ topic: "demo.*", source: "zipline-demo", ttlMs: 60_000 }),
+    }).then((r) => r.json())
+    assert.ok(minted.token.startsWith("evt_"))
+
+    // Out-of-scope topic rejected even with valid token
+    const wrongTopic = await fetch(`${url}/emit`, {
+      method: "POST",
+      headers: { origin: "null", "content-type": "application/json", "x-events-token": minted.token },
+      body: JSON.stringify({ topic: "nerv.trade", data: {} }),
+    })
+    assert.equal(wrongTopic.status, 403)
+
+    // Matching topic succeeds
+    const ok = await fetch(`${url}/emit`, {
+      method: "POST",
+      headers: { origin: "null", "content-type": "application/json", "x-events-token": minted.token },
+      body: JSON.stringify({ topic: "demo.click", data: { count: 1 } }),
+    })
+    assert.equal(ok.status, 200)
+    const body = await ok.json()
+    assert.equal(body.event.source, "zipline-demo")
+  } finally {
+    await cleanup()
+  }
+})
+

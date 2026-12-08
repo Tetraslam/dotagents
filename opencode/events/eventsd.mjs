@@ -119,11 +119,12 @@ function readJsonBody(req) {
   })
 }
 
-function sendJson(res, status, body) {
+function sendJson(res, status, body, extraHeaders = {}) {
   const payload = JSON.stringify(body)
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(payload),
+    ...extraHeaders,
   })
   res.end(payload)
 }
@@ -142,6 +143,33 @@ export function createEventBus(options = {}) {
   let seq = 0
   const ring = []
   const streams = new Set()
+  const tokens = new Map() // token -> { topic, source, expiresAt }
+
+  function mintToken({ topic = "*", source = null, ttlMs = 3_600_000 } = {}) {
+    const now = Date.now()
+    for (const [k, v] of tokens) if (v.expiresAt <= now) tokens.delete(k)
+    const tok = `evt_${randomUUID().replace(/-/g, "")}`
+    const capTtl = Math.max(1_000, Math.min(24 * 3_600_000, Number(ttlMs) || 3_600_000))
+    const entry = {
+      topic: typeof topic === "string" && topic.trim() ? topic.trim() : "*",
+      source: typeof source === "string" && source.trim() ? source.trim() : null,
+      expiresAt: now + capTtl,
+    }
+    tokens.set(tok, entry)
+    return { token: tok, ...entry }
+  }
+
+  function checkToken(tok, topic) {
+    if (!tok) return null
+    const entry = tokens.get(tok)
+    if (!entry) return null
+    if (entry.expiresAt <= Date.now()) {
+      tokens.delete(tok)
+      return null
+    }
+    if (!matchTopic(entry.topic, topic)) return null
+    return entry
+  }
 
   if (statePath && existsSync(statePath)) {
     const lines = readFileSync(statePath, "utf8").split("\n").filter(Boolean)
@@ -385,6 +413,14 @@ export function createEventBus(options = {}) {
     }
   }
 
+  const corsHeaders = (req) => ({
+    "access-control-allow-origin": req.headers.origin || "*",
+    "access-control-allow-methods": "POST, GET, OPTIONS",
+    "access-control-allow-headers": "content-type, x-events-token",
+    "access-control-allow-private-network": "true",
+    vary: "origin",
+  })
+
   const server = createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1")
 
@@ -392,23 +428,58 @@ export function createEventBus(options = {}) {
       return handleMcp(req, res)
     }
 
+    if (req.method === "OPTIONS" && (url.pathname === "/emit" || url.pathname === "/health")) {
+      res.writeHead(204, corsHeaders(req))
+      res.end()
+      return
+    }
+
     if (url.pathname === "/health" && req.method === "GET") {
-      return sendJson(res, 200, {
-        ok: true,
-        seq,
-        buffered: ring.length,
-        streams: streams.size,
-        uptimeMs: Date.now() - startedAt,
-      })
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          seq,
+          buffered: ring.length,
+          streams: streams.size,
+          uptimeMs: Date.now() - startedAt,
+        },
+        req.headers.origin ? corsHeaders(req) : {},
+      )
+    }
+
+    if (url.pathname === "/tokens" && req.method === "POST") {
+      // Only non-browser loopback callers may mint scoped browser tokens.
+      if (req.headers.origin) {
+        return sendJson(res, 403, { ok: false, error: "browser origins cannot mint tokens" }, corsHeaders(req))
+      }
+      try {
+        const body = await readJsonBody(req)
+        const minted = mintToken(body)
+        return sendJson(res, 200, { ok: true, ...minted })
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message })
+      }
     }
 
     if (url.pathname === "/emit" && req.method === "POST") {
+      const fromBrowser = Boolean(req.headers.origin)
+      const extra = fromBrowser ? corsHeaders(req) : {}
       try {
         const body = await readJsonBody(req)
+        if (fromBrowser) {
+          const tok = req.headers["x-events-token"]
+          const grant = checkToken(typeof tok === "string" ? tok : "", body.topic || "")
+          if (!grant) {
+            return sendJson(res, 403, { ok: false, error: "missing, expired, or out-of-scope x-events-token" }, extra)
+          }
+          if (grant.source && !body.source) body.source = grant.source
+        }
         const { record, delivered } = emit(body)
-        return sendJson(res, 200, { ok: true, event: record, delivered })
+        return sendJson(res, 200, { ok: true, event: record, delivered }, extra)
       } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message })
+        return sendJson(res, 400, { ok: false, error: err.message }, extra)
       }
     }
 
