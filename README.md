@@ -31,8 +31,8 @@ The agent should:
 | general | `openai/gpt-6.2-sol` | `litellm/aire/ds-v4.1-flash` |
 | title | `openai/gpt-6-luna` | `litellm/aire/ds-v4.1-flash` |
 | superagent | `claude-agent/opus` | |
-| researcher | `openai/gpt-6.2-astra` | |
-| astra | `openai/gpt-6.2-astra` | |
+| researcher | `openai/gpt-6.3-astra` | |
+| astra | `openai/gpt-6.3-astra` | |
 | neon | `google/gemini-4-neon` | |
 | watcher | `openai/gpt-6.2-sol` | |
 | fable | `claude-agent/fable` | |
