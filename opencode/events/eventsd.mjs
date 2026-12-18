@@ -7,7 +7,7 @@
 //
 // Zero runtime dependencies. Node 24+.
 
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { homedir } from "node:os"
@@ -15,6 +15,9 @@ import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
+const SKILLS_EXTENSION_ID = "io.modelcontextprotocol/skills"
+const SKILL_URI = "skill://events/SKILL.md"
+const DEFAULT_SKILL_PATH = join(dirname(fileURLToPath(import.meta.url)), "SKILL.md")
 const HEARTBEAT_MS = 25_000
 const MAX_BODY_BYTES = 256 * 1024
 const MAX_RING = 2_000
@@ -92,6 +95,40 @@ export function parseCursor(cursor) {
   if (typeof cursor !== "string") return null
   const m = cursor.match(/^c(\d+)$/)
   return m ? Number(m[1]) : null
+}
+
+export function parseSkillFrontmatter(text) {
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+  if (!match) return null
+  const out = {}
+  for (const line of match[1].split(/\r?\n/)) {
+    const m = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/)
+    if (!m) continue
+    let val = m[2].trim()
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1)
+    }
+    out[m[1]] = val
+  }
+  if (!out.name || !out.description) return null
+  return out
+}
+
+function loadSkillFile(skillPath) {
+  if (!skillPath || !existsSync(skillPath)) return null
+  const bytes = readFileSync(skillPath)
+  const text = bytes.toString("utf8")
+  const frontmatter = parseSkillFrontmatter(text)
+  if (!frontmatter) return null
+  const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`
+  return {
+    text,
+    entry: {
+      uri: SKILL_URI,
+      frontmatter,
+      resources: [{ uri: SKILL_URI, digest, size: bytes.byteLength }],
+    },
+  }
 }
 
 function readJsonBody(req) {
@@ -268,6 +305,7 @@ export function createEventBus(options = {}) {
   const statePath =
     options.statePath ??
     join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "eventsd", "events.jsonl")
+  const skillPath = options.skillPath !== undefined ? options.skillPath : DEFAULT_SKILL_PATH
   const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS
   const startedAt = Date.now()
 
@@ -481,26 +519,37 @@ export function createEventBus(options = {}) {
     const fail = (code, message) => sendJson(res, 200, { jsonrpc: "2.0", id: msg.id, error: { code, message } })
 
     switch (msg.method) {
-      case "server/discover":
+      case "server/discover": {
+        const hasSkill = Boolean(loadSkillFile(skillPath))
         return reply({
           _meta: { "io.modelcontextprotocol/serverInfo": { name: "events", version: "1.0.0" } },
           supportedVersions: ["2026-07-28"],
           capabilities: {
             tools: {},
-            extensions: { "io.modelcontextprotocol/events": {} },
+            ...(hasSkill ? { resources: {} } : {}),
+            extensions: {
+              "io.modelcontextprotocol/events": {},
+              ...(hasSkill ? { [SKILLS_EXTENSION_ID]: {} } : {}),
+            },
           },
         })
+      }
 
-      case "initialize":
+      case "initialize": {
+        const hasSkill = Boolean(loadSkillFile(skillPath))
         return sendJson(res, 200, {
           jsonrpc: "2.0",
           id: msg.id,
           result: {
             protocolVersion: "2025-06-18",
             serverInfo: { name: "events", version: "1.0.0" },
-            capabilities: { tools: {} },
+            capabilities: {
+              tools: {},
+              ...(hasSkill ? { resources: {}, extensions: { [SKILLS_EXTENSION_ID]: {} } } : {}),
+            },
           },
         })
+      }
 
       case "ping":
         return reply({})
@@ -531,6 +580,66 @@ export function createEventBus(options = {}) {
             content: [{ type: "text", text: err.message }],
           })
         }
+      }
+
+      case "skills/list": {
+        const skill = loadSkillFile(skillPath)
+        return reply({
+          skills: skill ? [skill.entry] : [],
+          ttlMs: 300_000,
+          cacheScope: "private",
+        })
+      }
+
+      case "skills/get": {
+        const skill = loadSkillFile(skillPath)
+        const uri = msg.params?.uri
+        if (!skill || uri !== skill.entry.uri) {
+          return fail(-32602, `No skill is served at ${uri}`)
+        }
+        return reply({
+          skill: skill.entry,
+          ttlMs: 300_000,
+          cacheScope: "private",
+        })
+      }
+
+      case "resources/list": {
+        const skill = loadSkillFile(skillPath)
+        return reply({
+          resources: skill
+            ? [
+                {
+                  uri: skill.entry.uri,
+                  name: skill.entry.frontmatter.name,
+                  description: skill.entry.frontmatter.description,
+                  mimeType: "text/markdown",
+                },
+              ]
+            : [],
+          ttlMs: 300_000,
+          cacheScope: "private",
+        })
+      }
+
+      case "resources/templates/list":
+        return reply({
+          resourceTemplates: [{ uriTemplate: "skill://{+path}", name: SKILLS_EXTENSION_ID }],
+          ttlMs: 300_000,
+          cacheScope: "private",
+        })
+
+      case "resources/read": {
+        const skill = loadSkillFile(skillPath)
+        const uri = msg.params?.uri
+        if (!skill || uri !== skill.entry.uri) {
+          return fail(-32002, `Resource not found: ${uri}`)
+        }
+        return reply({
+          contents: [{ uri: skill.entry.uri, mimeType: "text/markdown", text: skill.text }],
+          ttlMs: 300_000,
+          cacheScope: "private",
+        })
       }
 
       case "events/list":

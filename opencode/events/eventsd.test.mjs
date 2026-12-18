@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { createEventBus, matchTopic, parseCursor } from "./eventsd.mjs"
+import { createEventBus, matchTopic, parseCursor, parseSkillFrontmatter } from "./eventsd.mjs"
 
 test("matchTopic handles exact, prefix wildcard, and catch-all", () => {
   assert.equal(matchTopic("printer.done", "printer.done"), true)
@@ -218,6 +219,51 @@ test("browser-origin /emit requires a valid scoped x-events-token minted locally
     assert.equal(ok.status, 200)
     const body = await ok.json()
     assert.equal(body.event.source, "zipline-demo")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("MCP Skills (SEP-2640) advertises, lists, gets, and reads SKILL.md with verified sha256 digest", async () => {
+  const { url, cleanup } = await startBus()
+  try {
+    const disc = await rpc(url, "server/discover")
+    assert.ok(disc.result.capabilities.resources)
+    assert.ok(disc.result.capabilities.extensions["io.modelcontextprotocol/skills"])
+
+    const list = await rpc(url, "skills/list")
+    assert.equal(list.result.skills.length, 1)
+    const [skill] = list.result.skills
+    assert.equal(skill.uri, "skill://events/SKILL.md")
+    assert.equal(skill.frontmatter.name, "events")
+    assert.ok(skill.frontmatter.description.length > 0)
+    assert.equal(skill.resources.length, 1)
+    assert.match(skill.resources[0].digest, /^sha256:[0-9a-f]{64}$/)
+
+    const got = await rpc(url, "skills/get", { uri: skill.uri })
+    assert.deepEqual(got.result.skill, skill)
+
+    const resList = await rpc(url, "resources/list")
+    assert.equal(resList.result.resources.length, 1)
+    assert.equal(resList.result.cacheScope, "private")
+    assert.equal(typeof resList.result.ttlMs, "number")
+
+    const tplList = await rpc(url, "resources/templates/list")
+    assert.equal(tplList.result.resourceTemplates.length, 1)
+    assert.equal(tplList.result.cacheScope, "private")
+
+    const read = await rpc(url, "resources/read", { uri: skill.uri })
+    assert.equal(read.result.contents.length, 1)
+    assert.equal(read.result.cacheScope, "private")
+    assert.equal(typeof read.result.ttlMs, "number")
+    const text = read.result.contents[0].text
+    const bytes = Buffer.from(text, "utf8")
+    assert.equal(bytes.byteLength, skill.resources[0].size)
+    assert.equal(`sha256:${createHash("sha256").update(bytes).digest("hex")}`, skill.resources[0].digest)
+    assert.deepEqual(parseSkillFrontmatter(text), skill.frontmatter)
+
+    const missing = await rpc(url, "resources/read", { uri: "skill://events/nope.md" })
+    assert.equal(missing.error.code, -32002)
   } finally {
     await cleanup()
   }

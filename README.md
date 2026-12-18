@@ -41,7 +41,7 @@ The `gateway-routes` plugin probes the gateway every 15 seconds (`interval`) and
 
 ## Gateway
 
-`opencode.json` defines a `litellm` provider for a LiteLLM proxy. It stays inactive until it has a key and a URL.
+`opencode.json` configures the built-in `litellm` provider against a LiteLLM proxy. OpenCode discovers chat models, limits, capabilities, reasoning efforts, and Anthropic prompt-cache breakpoints automatically from `<origin>/v1/model/info` (refreshing every 10 minutes), and stays inactive until it has a key and a URL.
 
 1. Write the gateway's origin, without a path or trailing newline, to `~/.config/opencode/litellm-url`:
 
@@ -50,14 +50,10 @@ The `gateway-routes` plugin probes the gateway every 15 seconds (`interval`) and
    chmod 600 ~/.config/opencode/litellm-url
    ```
 
-2. Create a virtual key in the gateway's UI (`<origin>/ui`) and save it with `opencode auth login litellm`. A saved account takes precedence over `LITELLM_API_KEY`, so remove stale accounts with `opencode auth logout litellm` after rotating.
-3. Check it:
+2. Sign in with `/connect` → **LiteLLM** (browser PKCE sign-in on LiteLLM v1.99+, or a virtual key via `opencode auth login litellm`). A saved account takes precedence over `LITELLM_API_KEY`, so remove stale accounts with `opencode auth logout litellm` after rotating.
+3. Check it by opening `/models` and confirming the gateway routes appear under `litellm/`.
 
-   ```bash
-   opencode run -m litellm/aire/glm-5.3-flash "reply with exactly: pong"
-   ```
-
-At Aire, the origin is the prod LiteLLM proxy on the tailnet, and keys come from its Okta-backed UI; see `core/infra/pulumi/api-gateway/USAGE.md`. Elsewhere, replace the `models` map with routes your gateway serves (`<origin>/v1/models`), with limits from `<origin>/v1/model/info`, and update the plugin's routes. Claude routes on the gateway set `compatibility.cacheFormat` to `anthropic` so prompt caching works through the OpenAI-compatible API.
+At Aire, the origin is the prod LiteLLM proxy on the tailnet, and keys come from its Okta-backed UI; see `core/infra/pulumi/api-gateway/USAGE.md`. Elsewhere, update `gateway-routes`'s `agents` map if your proxy uses different model IDs.
 
 ## Artifacts
 
@@ -99,7 +95,7 @@ To pass on something you said, a session uses `tell` with `cosign: true`. In the
 - `critique` for an independent critic loop (evidence, references, a quality bar) until only nitpicks remain
 - `vdiff` for visual before/after and N-variant comparisons across web UI, native Rune/Omarchy apps, video, shaders, and renders, published as one self-contained optical comparator page (local or Zipline)
 - `diverge` for tiered (`low` / `medium` / `high`) parallel explorations across isolated worktrees and frontier models (`fable`, `astra`, `neon`, `superagent`), compared in `vdiff`
-- `events/` (`eventsd` + `emit` CLI + `events` skill): a tiny local MCP Events (SEP-3415) bus on `127.0.0.1:4731` that lets any local script or daemon wake OpenCode event-triggered automations instantly without polling crons
+- `events/` (`eventsd` + `emit` CLI + MCP-served `events:events` skill): a tiny local MCP Events (SEP-3415) + MCP Skills (SEP-2640) bus on `127.0.0.1:4731` that lets any local script or daemon wake OpenCode event-triggered automations instantly without polling crons
 - `distill-notes` for saving conversation insights with their reasoning, evidence, and decision status
 - `sakuga` for making and checking any media (images, video, voice, 3D, sprite sheets) from inside a session. It's a separate project with its own CLI, linked in as a skill, and isn't published yet
 - `tetracover` for README overhauls, and `xurl` for X (Twitter) API access, plus its MCP bridge (`x`, disabled until `xurl auth`)

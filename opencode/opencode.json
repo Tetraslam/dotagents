@@ -1,6 +1,7 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "update": "disable",
+  "warming": true,
   "permissions": [
     {
       "action": "*",
@@ -80,136 +81,74 @@
           "limit": {
             "context": 1000000
           }
+        },
+        "opus": {
+          "limit": {
+            "context": 1000000
+          }
+        },
+        "claude-opus-5": {
+          "limit": {
+            "context": 1000000
+          }
+        },
+        "claude-opus-4-8": {
+          "limit": {
+            "context": 1000000
+          }
+        },
+        "claude-opus-4-7": {
+          "limit": {
+            "context": 1000000
+          }
+        }
+      }
+    },
+    "anthropic": {
+      "models": {
+        "claude-opus-5-5": {
+          "limit": {
+            "context": 1000000
+          }
+        },
+        "claude-opus-5-5-fast": {
+          "limit": {
+            "context": 1000000
+          }
+        },
+        "claude-opus-5": {
+          "limit": {
+            "context": 1000000
+          }
+        },
+        "claude-opus-5-fast": {
+          "limit": {
+            "context": 1000000
+          }
+        },
+        "claude-opus-4-8": {
+          "limit": {
+            "context": 1000000
+          }
+        },
+        "claude-opus-4-7": {
+          "limit": {
+            "context": 1000000
+          }
+        },
+        "claude-opus-4-6": {
+          "limit": {
+            "context": 1000000
+          }
         }
       }
     },
     "litellm": {
       "name": "Aire LiteLLM",
-      "env": [
-        "LITELLM_API_KEY"
-      ],
-      "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
         "baseURL": "{file:~/.config/opencode/litellm-url}/v1",
         "headerTimeout": 90000,
         "chunkTimeout": 120000
-      },
-      "models": {
-        "aire/ds-v4.1-flash": {
-          "name": "Aire DeepSeek V4.1 Flash",
-          "limit": {
-            "context": 1048576,
-            "output": 131072
-          }
-        },
-        "aire/glm-5.3": {
-          "name": "Aire GLM-5.3",
-          "limit": {
-            "context": 1048576,
-            "output": 131072
-          }
-        },
-        "aire/glm-5.3-flash": {
-          "name": "Aire GLM-5.3 Flash",
-          "limit": {
-            "context": 1048576,
-            "output": 131072
-          }
-        },
-        "aire/muse-spark-open-nvfp4": {
-          "name": "Aire Muse Spark Open (NVFP4)",
-          "limit": {
-            "context": 1048576,
-            "output": 131072
-          }
-        },
-        "aire/muse-spark-open": {
-          "name": "Aire Muse Spark Open",
-          "limit": {
-            "context": 1048576,
-            "output": 131072
-          }
-        },
-        "aire/mistral-large-4": {
-          "name": "Aire Mistral Large 4",
-          "limit": {
-            "context": 1048576,
-            "output": 131072
-          }
-        },
-        "moonshot/kimi-k3.1-pro": {
-          "name": "Kimi K3.1 Pro (gateway)",
-          "limit": {
-            "context": 1048576,
-            "output": 131072
-          }
-        },
-        "anthropic/claude-fable-5-2": {
-          "name": "Fable 5.2 (gateway)",
-          "limit": {
-            "context": 1000000,
-            "output": 128000
-          },
-          "compatibility": {
-            "cacheFormat": "anthropic"
-          }
-        },
-        "anthropic/claude-opus-5-5": {
-          "name": "Opus 5.5 (gateway)",
-          "limit": {
-            "context": 1000000,
-            "output": 128000
-          },
-          "compatibility": {
-            "cacheFormat": "anthropic"
-          }
-        },
-        "anthropic/claude-sonnet-5-5": {
-          "name": "Sonnet 5.5 (gateway)",
-          "limit": {
-            "context": 1000000,
-            "output": 128000
-          },
-          "compatibility": {
-            "cacheFormat": "anthropic"
-          }
-        },
-        "anthropic/claude-haiku-5-5": {
-          "name": "Haiku 5.5 (gateway)",
-          "limit": {
-            "context": 1000000,
-            "output": 128000
-          },
-          "compatibility": {
-            "cacheFormat": "anthropic"
-          }
-        },
-        "vertex_ai/gemini-4-neon": {
-          "name": "Gemini 4 Neon (gateway)",
-          "limit": {
-            "context": 1048576,
-            "output": 65536
-          },
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image",
-              "pdf"
-            ],
-            "output": [
-              "text"
-            ],
-            "reasoning": {
-              "supported": true,
-              "effort": [
-                "low",
-                "medium",
-                "high"
-              ]
-            }
-          }
-        }
       }
     }
   },
@@ -285,6 +224,14 @@
   "experimental": {
     "artifacts": true,
     "sqlite_fts": true,
-    "compaction_jobs": true
+    "compaction_jobs": true,
+    "subagent_join": true,
+    "session_asset": true,
+    "image_generate": {
+      "model": "google/gemini-nano-banana-3"
+    },
+    "video_generate": {
+      "model": "opencode/veo-3.1"
+    }
   }
 }

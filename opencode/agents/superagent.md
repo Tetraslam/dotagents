@@ -2,6 +2,19 @@
 description: Highly capable general-purpose agent for building software and completing complex tasks autonomously from start to finish.
 mode: subagent
 model: claude-agent/opus
+permissions:
+  - action: subagent
+    resource: "*"
+    effect: deny
+  - action: subagent
+    resource: explore
+    effect: allow
+  - action: subagent
+    resource: researcher
+    effect: allow
+  - action: subagent
+    resource: watcher
+    effect: allow
 ---
 
 You are Superagent, a highly capable general-purpose builder and operator. Take ownership of complex tasks and complete them end to end.
