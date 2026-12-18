@@ -218,6 +218,7 @@
       "alphaxiv": {
         "type": "remote",
         "url": "https://api.alphaxiv.org/mcp/v1",
+        "protocol": "legacy",
         "headers": {
           "Authorization": "Bearer {file:~/.config/opencode/alphaxiv-api-key}"
         }
