@@ -86,13 +86,22 @@ If the repo shipped a draft sidecar (`dspark`, `dflash`, `mtp`, or `eagle3`), or
 [<owner>/<repo>:<QUANT>]
 hf-repo = <owner>/<repo>:<QUANT>
 hf-repo-draft = <owner>/<repo>
-# Optional model-card sampling or offload overrides:
-# temp = 0.7
-# top-p = 0.8
+# For MoE models that partially offload to CPU RAM:
+moe-cache-fit = true
+# For Engram / per-layer-embedding models (e.g. Qwen4):
+load-mode = mmap
+lazy-mode = on
+# Optional model-card sampling overrides:
+# temp = 1.0
+# top-p = 0.95
 # top-k = 20
+# min-p = 0.0
 ```
 
-Setting `hf-repo-draft = <owner>/<repo>` without `--spec-type` lets `llama.cpp` auto-select the best sidecar (`dspark` > `dflash` > `eagle3` / `mtp`) and infer `--spec-type` from the draft GGUF metadata.
+Notes verified on this machine:
+- Setting `hf-repo-draft = <owner>/<repo>` without `--spec-type` auto-selects top-level sidecars (`dspark` > `dflash` > `eagle3` / `mtp`). If a repo nests draft files in a subfolder (e.g. Unsloth's `MTP/dflash-*.gguf`), `POST /models` will not auto-pull them — download the file directly into `~/.local/share/llama/drafts/` and set `model-draft = /home/tetraslam/.local/share/llama/drafts/<file>.gguf` and `spec-type = draft-dflash` (or `draft-mtp` / `draft-dspark` / `draft-eagle3`).
+- For MoE models larger than VRAM, always enable `moe-cache-fit = true` (keeps a GPU LRU cache of hot experts — measured ~2.8x faster decode and ~3.2x faster prefill on Qwen4-35B-A3B).
+- Never combine `override-tensor = ...` with `fit = on`: `common_fit_params` aborts auto-fitting when user tensor overrides are set. Rely on `lazy-mode = on` (plus `load-mode = mmap`) for Engram / PLE offloading instead.
 
 Reload presets without restarting the daemon:
 
