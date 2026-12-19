@@ -100,6 +100,7 @@ To pass on something you said, a session uses `tell` with `cosign: true`. In the
 - `sakuga` for making and checking any media (images, video, voice, 3D, sprite sheets) from inside a session. It's a separate project with its own CLI, linked in as a skill, and isn't published yet
 - `tetracover` for README overhauls, and `xurl` for X (Twitter) API access, plus its MCP bridge (`x`, disabled until `xurl auth`)
 - [Tell](#tell): sessions that find each other, talk, and share resources
+- `llama/` plugin (`/llama`, `/llama pull`, `/llama fit`, `/llama unload`, `/llama update`) + `llama` skill + auto-discovered `llama` provider for a local `llama.cpp` router (`http://127.0.0.1:9931`) paired with `llmfit` for hardware-aware quant selection and automatic draft/vision sidecars
 - [Artifacts](#artifacts) published as shareable pages
 - `/scroll`: doomscroll the X timeline since last time; the agent reads it, keeps the ML and research, checks the big claims, and publishes the stories worth seeing as an artifact (needs the `x` MCP)
 - Per-directory [mise](https://mise.jdx.dev/) tool versions in agent shells (`mise-shims/`); no effect without mise

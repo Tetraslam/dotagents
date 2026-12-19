@@ -61,6 +61,9 @@
           "aire-dot-ai/core": ["Devin Review"]
         }
       }
+    },
+    {
+      "package": "./llama"
     }
   ],
   "agents": {
@@ -149,6 +152,19 @@
         "baseURL": "{file:~/.config/opencode/litellm-url}/v1",
         "headerTimeout": 90000,
         "chunkTimeout": 120000
+      }
+    },
+    "llama": {
+      "name": "Local (llama.cpp)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:9931/v1",
+        "apiKey": "no-key",
+        "headerTimeout": 600000,
+        "chunkTimeout": 300000
+      },
+      "discovery": {
+        "format": "openai"
       }
     }
   },
