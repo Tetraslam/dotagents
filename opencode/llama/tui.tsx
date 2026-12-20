@@ -57,14 +57,22 @@ export default Plugin.define({
   setup(context) {
     const llama: any = (context.client as any).rpc(Llama)
 
-    const refreshCatalog = () => {
+    const refreshCatalog = async () => {
       const loc = context.location ?? context.data.location.default()
-      if (loc) context.data.location.model.invalidate(loc)
+      if (!loc) return
+      context.data.location.provider.invalidate(loc)
+      context.data.location.model.invalidate(loc)
+      await Promise.all([
+        context.data.location.provider.sync(loc).catch(() => {}),
+        context.data.location.model.sync(loc).catch(() => {}),
+      ])
     }
+
+    void refreshCatalog()
 
     const stopEvents = llama.events.on("pull_event", (event: any) => {
       const data = event.data as { model: string; state: string; message: string }
-      if (data.state === "finished") refreshCatalog()
+      if (data.state === "finished") void refreshCatalog()
       context.ui.toast.show({
         title: "llama.cpp",
         message: data.message,
@@ -139,6 +147,7 @@ export default Plugin.define({
         } as any)
         return
       }
+      void refreshCatalog()
 
       const models = (res.models as ModelEntry[]).toSorted((a, b) => {
         const order = (s: string) => (s === "loaded" || s === "loading" || s === "sleeping" ? 0 : s === "downloading" ? 1 : 2)
@@ -183,6 +192,46 @@ export default Plugin.define({
         title: `Local models (${res.url})`,
         options,
         actions: [
+          {
+            bind: "ctrl+s",
+            title: "Use in session",
+            onTrigger: async (val) => {
+              if (typeof val !== "string" || !val.startsWith("model:")) return
+              const id = val.slice(6)
+              const route: any = context.ui.router.current()
+              if (route?.type !== "session" || !route.sessionID) {
+                context.ui.toast.show({
+                  title: "llama.cpp",
+                  message: "Open a session first (or pick it in /models)",
+                  variant: "info",
+                } as any)
+                return
+              }
+              const entry = byId.get(id)
+              if (entry && entry.status === "unloaded") {
+                await llama.load({ model: id })
+              }
+              await refreshCatalog()
+              try {
+                await (context.client as any).session.switchModel({
+                  sessionID: route.sessionID,
+                  model: { providerID: "llama", id },
+                })
+                context.ui.dialog.clear()
+                context.ui.toast.show({
+                  title: "llama.cpp",
+                  message: `Switched session to llama/${id}`,
+                  variant: "success",
+                } as any)
+              } catch (err: any) {
+                context.ui.toast.show({
+                  title: "llama.cpp",
+                  message: `Switch failed: ${err?.message ?? String(err)} (try /reload then /models)`,
+                  variant: "error",
+                } as any)
+              }
+            },
+          },
           {
             bind: "ctrl+u",
             title: "Unload",
