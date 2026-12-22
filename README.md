@@ -99,7 +99,8 @@ To pass on something you said, a session uses `tell` with `cosign: true`. In the
 - `events/` (`eventsd` + `emit` CLI + MCP-served `events:events` skill): a tiny local MCP Events (SEP-3415) + MCP Skills (SEP-2640) bus on `127.0.0.1:4731` that lets any local script or daemon wake OpenCode event-triggered automations instantly without polling crons
 - `distill-notes` for saving conversation insights with their reasoning, evidence, and decision status
 - `sakuga` for making and checking any media (images, video, voice, 3D, sprite sheets) from inside a session. It's a separate project with its own CLI, linked in as a skill, and isn't published yet
-- `tetracover` for README overhauls, and `xurl` for X (Twitter) API access, plus its MCP bridge (`x`, disabled until `xurl auth`)
+- `tetracover` (`Tetraslam/tetracover`) for README overhauls, maintained as its own standalone skill repo and linked in externally
+- `xurl` for X (Twitter) API access, plus its MCP bridge (`x`, disabled until `xurl auth`)
 - [Tell](#tell): sessions that find each other, talk, and share resources
 - `pr/` plugin (`pr_wait`, `review_threads`): block until PR checks and automatic reviewers finish (ignoring human-approval checks like `Owners`), and list/reply/resolve GitHub review threads in batches via `gh`
 - `llama/` plugin (`/llama`, `/llama pull`, `/llama fit`, `/llama unload`, `/llama update`) + `llama` skill + auto-discovered `llama` provider for a local `llama.cpp` router (`http://127.0.0.1:9931`) paired with `llmfit` for hardware-aware quant selection and automatic draft/vision sidecars
