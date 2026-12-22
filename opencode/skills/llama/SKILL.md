@@ -38,7 +38,7 @@ llmfit plan "<org/model>" --context 32768 --json
 
 Pay attention to:
 - `run_mode` (`GPU` vs `MoE` hybrid CPU+GPU offload) and `memory_required_gb` vs actual free VRAM (`llmfit system`).
-- On a 12 GB discrete GPU + 30 GB RAM laptop: dense models up to ~9-10 GB fit pure VRAM (`Q4_K_M` / `UD-Q4_K_XL` / `Q6_K`), while MoE models (like Gemma 4 26B-A4B or Qwen 30B-A3B) run great in hybrid GPU+RAM offload at 20-40+ tok/s.
+- Keep >= 1.5 GB of VRAM headroom for desktop/KV/draft overhead: dense models should fit in VRAM, while MoE models larger than VRAM can run fast in hybrid GPU+RAM offload when system RAM has headroom.
 
 ### 2. Pick the right Hugging Face GGUF repo, quant, and sidecars
 
@@ -86,9 +86,9 @@ If the repo shipped a draft sidecar (`dspark`, `dflash`, `mtp`, or `eagle3`), or
 [<owner>/<repo>:<QUANT>]
 hf-repo = <owner>/<repo>:<QUANT>
 hf-repo-draft = <owner>/<repo>
-# For MoE models that partially offload to CPU RAM (set to P-core count / P+E threads):
-threads = 6
-threads-batch = 12
+# For MoE models that partially offload to CPU RAM, set threads to this host's P-core / physical-core count (check `lscpu`):
+# threads = 6
+# threads-batch = 12
 # For Engram / per-layer-embedding models (e.g. Qwen4):
 load-mode = mmap
 lazy-mode = on
@@ -99,9 +99,9 @@ lazy-mode = on
 # min-p = 0.0
 ```
 
-Notes verified on this machine:
-- Setting `hf-repo-draft = <owner>/<repo>` without `--spec-type` auto-selects top-level sidecars (`dspark` > `dflash` > `eagle3` / `mtp`). If a repo nests draft files in a subfolder (e.g. Unsloth's `MTP/dflash-*.gguf`), `POST /models` will not auto-pull them — download the file directly into `~/.local/share/llama/drafts/` and set `model-draft = /home/tetraslam/.local/share/llama/drafts/<file>.gguf` and `spec-type = draft-dflash` (or `draft-mtp` / `draft-dspark` / `draft-eagle3`).
-- On hybrid Intel CPUs (6 P-cores + 8 E-cores on this laptop), `llama.cpp` defaults to `n_threads = 3` — explicitly setting `threads = 6` and `threads-batch = 12` dramatically improves CPU-offloaded MoE speed (measured ~39 tok/s decode and ~42 tok/s prefill on Qwen4-35B-A3B once mmap-warm). Always verify any new preset key against `llama serve --help` and test a full `systemctl --user restart llama.service` (not just `?reload=1`, which can fail silently while leaving old state in memory).
+Operational notes:
+- Setting `hf-repo-draft = <owner>/<repo>` without `--spec-type` auto-selects top-level sidecars (`dspark` > `dflash` > `eagle3` / `mtp`). If a repo nests draft files in a subfolder (e.g. Unsloth's `MTP/dflash-*.gguf`), `POST /models` will not auto-pull them — download the file directly into `~/.local/share/llama/drafts/` and set `model-draft = <absolute-path-to-draft>.gguf` and `spec-type = draft-dflash` (or `draft-mtp` / `draft-dspark` / `draft-eagle3`).
+- On hybrid CPUs (P-cores + E-cores), `llama.cpp` can under-allocate `n_threads` by default — check `lscpu` and set `threads` / `threads-batch` per host when MoE layers offload to RAM. Always verify any new preset key against `llama serve --help` and test a full `systemctl --user restart llama.service` (not just `?reload=1`, which can fail silently while leaving old state in memory).
 - Never combine `override-tensor = ...` with `fit = on`: `common_fit_params` aborts auto-fitting when user tensor overrides are set. Rely on `lazy-mode = on` (plus `load-mode = mmap`) for Engram / PLE offloading instead.
 
 Reload presets without restarting the daemon:

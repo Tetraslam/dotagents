@@ -16,12 +16,13 @@ The agent should:
 4. Merge `opencode/` into the user's global OpenCode config directory (normally `~/.config/opencode/`). The config uses the native V2 shape; convert any V1-shaped user settings it merges with rather than mixing formats inside one agent, provider, or MCP entry. Preserve existing providers, models, plugins, permissions, and unrelated files.
 5. Start OpenCode once to migrate terminal preferences into `~/.config/opencode/cli.json`, then merge `opencode/cli.json` into it.
 6. Merge `helix/config.toml` into the user's Helix config (normally `~/.config/helix/config.toml`).
-7. Connect OpenAI with **Sign in with ChatGPT**, and the Claude subscription with **Claude Agent** (install Claude Code, run `claude auth login`), both through `/connect`. Connect Google there too, with an AI Studio API key, for the `neon` agent. The agent models are listed [below](#models). If a provider is unavailable, ask which available model to substitute before changing the agent files.
+7. Connect OpenAI with **Sign in with ChatGPT**, and the Claude subscription with **Claude Agent** (install Claude Code, run `claude auth login`), both through `/connect`. Connect Google there too, with **Google AI Ultra plan** (`google-ai-plan/gemini-4-neon`, or an AI Studio API key `google/gemini-4-neon`), for the `neon` agent. The agent models are listed [below](#models). If a provider is unavailable, ask which available model to substitute before changing the agent files.
 8. Store API keys in mode-600 files in the OpenCode config directory: `alphaxiv-api-key` (alphaXiv Settings > API Keys), `context7-api-key`, and `firecrawl-api-key`, each without a trailing newline. `opencode.json` reads them with `{file:...}`. Ask whether the user has a Zipline instance for [artifacts](#artifacts).
 9. Set `EDITOR` and `VISUAL` to `hx` in the user's appropriate shell configuration.
 10. Keep Linear, GitHub, and Notion disabled unless the user wants the work integrations. If enabled, set `disabled` to `false` and authenticate them with `/mcps`. Keep SF Compute's `givemeanode` disabled by default.
-11. Ask whether the user has access to a LiteLLM gateway, and if so follow [Gateway](#gateway).
-12. Run `opencode mcp list`, and fix any integration that does not connect. Verify agent-browser with both its default Lightpanda engine and `--engine chrome`.
+11. If the user wants local LLMs, install `llama` (`https://llama.app/install.sh`) and `llmfit`, set up `llama.service` + `~/.config/llama/models.ini`, and adapt `opencode/skills/llama/SKILL.md` (GPU/RAM headroom, CPU thread count, service/launchd commands) to match the user's actual machine.
+12. Ask whether the user has access to a LiteLLM gateway, and if so follow [Gateway](#gateway).
+13. Run `opencode mcp list`, and fix any integration that does not connect. Verify agent-browser with both its default Lightpanda engine and `--engine chrome`. Note: if symlinking plugin directories into `~/.config/opencode/`, point `opencode.json` plugin entries at the real checkout paths so OpenCode's inotify watcher can subscribe to them cleanly.
 
 ## Models
 
@@ -33,7 +34,7 @@ The agent should:
 | superagent | `claude-agent/opus` | |
 | researcher | `openai/gpt-6.3-astra` | |
 | astra | `openai/gpt-6.3-astra` | |
-| neon | `google/gemini-4-neon` | |
+| neon | `google-ai-plan/gemini-4-neon` | |
 | watcher | `openai/gpt-6.2-sol` | |
 | fable | `claude-agent/fable` | |
 
@@ -100,6 +101,7 @@ To pass on something you said, a session uses `tell` with `cosign: true`. In the
 - `sakuga` for making and checking any media (images, video, voice, 3D, sprite sheets) from inside a session. It's a separate project with its own CLI, linked in as a skill, and isn't published yet
 - `tetracover` for README overhauls, and `xurl` for X (Twitter) API access, plus its MCP bridge (`x`, disabled until `xurl auth`)
 - [Tell](#tell): sessions that find each other, talk, and share resources
+- `pr/` plugin (`pr_wait`, `review_threads`): block until PR checks and automatic reviewers finish (ignoring human-approval checks like `Owners`), and list/reply/resolve GitHub review threads in batches via `gh`
 - `llama/` plugin (`/llama`, `/llama pull`, `/llama fit`, `/llama unload`, `/llama update`) + `llama` skill + auto-discovered `llama` provider for a local `llama.cpp` router (`http://127.0.0.1:9931`) paired with `llmfit` for hardware-aware quant selection and automatic draft/vision sidecars
 - `errata` skill: stress-test quantitative claims, plans, benchmarks, or conflicting sources by recomputing from primary data in executable code, enforcing unit/system-boundary honesty, exposing unexplained residuals, and isolating the assumptions that flip the conclusion
 - [Artifacts](#artifacts) published as shareable pages
