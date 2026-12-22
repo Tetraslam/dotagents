@@ -101,7 +101,7 @@ To pass on something you said, a session uses `tell` with `cosign: true`. In the
 - `tetracover` for README overhauls, and `xurl` for X (Twitter) API access, plus its MCP bridge (`x`, disabled until `xurl auth`)
 - [Tell](#tell): sessions that find each other, talk, and share resources
 - `llama/` plugin (`/llama`, `/llama pull`, `/llama fit`, `/llama unload`, `/llama update`) + `llama` skill + auto-discovered `llama` provider for a local `llama.cpp` router (`http://127.0.0.1:9931`) paired with `llmfit` for hardware-aware quant selection and automatic draft/vision sidecars
-- `errata` skill (`errata.py` + `SKILL.md`): reconcile two conflicting quantitative claims or stress-test a plan against literature with strict unit/system-boundary checks, mandatory round-trip residuals, and all-order assumption swaps
+- `errata` skill: stress-test quantitative claims, plans, benchmarks, or conflicting sources by recomputing from primary data in executable code, enforcing unit/system-boundary honesty, exposing unexplained residuals, and isolating the assumptions that flip the conclusion
 - [Artifacts](#artifacts) published as shareable pages
 - `/scroll`: doomscroll the X timeline since last time; the agent reads it, keeps the ML and research, checks the big claims, and publishes the stories worth seeing as an artifact (needs the `x` MCP)
 - Per-directory [mise](https://mise.jdx.dev/) tool versions in agent shells (`mise-shims/`); no effect without mise
