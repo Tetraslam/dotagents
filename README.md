@@ -87,7 +87,8 @@ To pass on something you said, a session uses `tell` with `cosign: true`. In the
 - alphaXiv for papers
 - Context7 for current library documentation
 - Firecrawl for web research
-- agent-browser for browser automation, with Lightpanda by default and Chrome when fidelity matters
+- agent-browser for headless browser automation (Lightpanda by default, Chrome when fidelity matters), plus optional `browse` MCP (`anomalyco/browse`, disabled by default) to drive your real browser (Chrome extension or Firefox/Zen BiDi)
+- Optional `baku` pooled headless Blender MCP (`ba mcp`, disabled by default) + `baku` skill for Psychoscript 3D scene authoring and rendering
 - Optional Linear, GitHub, and Notion integrations
 - Optional SF Compute (`givemeanode`) MCP, disabled by default
 - Optional [Financial Datasets](https://mcp.financialdatasets.ai/) MCP (`financialdatasets`: prices, filings, fundamentals), disabled by default. Enable it per project and sign in with `/mcps`

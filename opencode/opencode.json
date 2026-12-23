@@ -234,6 +234,24 @@
         "url": "http://127.0.0.1:4731/mcp",
         "oauth": false,
         "disabled": true
+      },
+      "browse": {
+        "type": "local",
+        "command": [
+          "browse",
+          "mcp"
+        ],
+        "disabled": true
+      },
+      "baku": {
+        "type": "local",
+        "command": [
+          "ba",
+          "mcp"
+        ],
+        "cwd": "~",
+        "pool": true,
+        "disabled": true
       }
     }
   },
