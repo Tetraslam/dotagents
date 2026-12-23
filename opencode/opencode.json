@@ -248,6 +248,9 @@
           "browse",
           "mcp"
         ],
+        "environment": {
+          "OPENCODE_BROWSER_HUMAN_INPUT": "on"
+        },
         "disabled": true
       },
       "baku": {

@@ -38,7 +38,7 @@ Do not fork the parent session's full transcript: forks anchor on whatever the p
 
 ### 3. Isolate in worktrees and fan out
 
-- Create one git worktree per branch (`tools.opencode.worktree_create({ name })`) so parallel agents never clobber each other's files or dev servers (assign each branch a distinct port if it launches a dev server).
+- Create one isolated worktree per branch (`tools.opencode.worktree_create({ name })`, automatically backed by `rift` CoW snapshots when initialized) so parallel agents never clobber each other's files or dev servers (assign each branch a distinct port if it launches a dev server).
 - Spawn the tier's subagents in parallel via the `subagent` tool, giving each its worktree path, port (if any), and brief.
 - Never let explorers push branches or mutate shared external state.
 
