@@ -64,6 +64,13 @@
     },
     {
       "package": "./llama"
+    },
+    {
+      "package": "github:anomalyco/rift#v0.0.13::path:plugins/opencode",
+      "options": {
+        "copyAll": true,
+        "hooks": true
+      }
     }
   ],
   "agents": {

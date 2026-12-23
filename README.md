@@ -104,6 +104,7 @@ To pass on something you said, a session uses `tell` with `cosign: true`. In the
 - `xurl` for X (Twitter) API access, plus its MCP bridge (`x`, disabled until `xurl auth`)
 - [Tell](#tell): sessions that find each other, talk, and share resources
 - `pr/` plugin (`pr_wait`, `review_threads`): block until PR checks and automatic reviewers finish (ignoring human-approval checks like `Owners`), and list/reply/resolve GitHub review threads in batches via `gh`
+- `rift` OpenCode V2 worktree plugin (`github:anomalyco/rift#v0.0.13::path:plugins/opencode`, `copyAll: true`): instant copy-on-write workspaces (including `node_modules` / `target/`) on btrfs/APFS after `rift init`
 - `llama/` plugin (`/llama`, `/llama pull`, `/llama fit`, `/llama unload`, `/llama update`) + `llama` skill + auto-discovered `llama` provider for a local `llama.cpp` router (`http://127.0.0.1:9931`) paired with `llmfit` for hardware-aware quant selection and automatic draft/vision sidecars
 - `errata` skill: stress-test quantitative claims, plans, benchmarks, or conflicting sources by recomputing from primary data in executable code, enforcing unit/system-boundary honesty, exposing unexplained residuals, and isolating the assumptions that flip the conclusion
 - [Artifacts](#artifacts) published as shareable pages

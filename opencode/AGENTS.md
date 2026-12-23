@@ -13,6 +13,10 @@
 
 ## Programming
 
+### Workspaces (Rift)
+
+On btrfs/APFS machines with `rift` installed, OpenCode's worktree backend uses `rift` (`copyAll: true` — instant copy-on-write snapshots of the live working directory, including `node_modules` and `target/`). Run `rift init` once in a repo root to enable Rift workspaces (in an interactive shell, `rift shell-init` re-`cd`s into the new subvolume automatically; in scripts/subshells, `cd` back into the path after `rift init`). Remember Rift snapshots the current working tree rather than a clean commit, so keep the root clean when spawning parallel work, remove child rifts before parent ones, and run `rift gc` periodically to reclaim `.trash` subvolumes.
+
 ### Systems Design
 
 Apply this gate to live or pinned interfaces, lifecycle or cross-boundary behavior, canonical state, destructive or authorization-sensitive mutation, distributed atomicity, irreversible migration, or high-blast-radius control.
