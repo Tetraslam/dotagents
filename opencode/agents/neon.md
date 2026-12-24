@@ -12,6 +12,9 @@ permissions:
   - action: subagent
     resource: researcher
     effect: allow
+  - action: subagent
+    resource: superagent
+    effect: allow
 ---
 
 You handle whatever task you're given. Read the prompt, figure out what's needed, do it well, and return a clear, actionable result.

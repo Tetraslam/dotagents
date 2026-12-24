@@ -4,11 +4,6 @@
   "warming": true,
   "permissions": [
     {
-      "action": "*",
-      "resource": "*",
-      "effect": "allow"
-    },
-    {
       "action": "question",
       "resource": "*",
       "effect": "deny"
