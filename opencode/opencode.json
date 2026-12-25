@@ -152,7 +152,7 @@
       "name": "Aire LiteLLM",
       "settings": {
         "baseURL": "{file:~/.config/opencode/litellm-url}/v1",
-        "headerTimeout": 90000,
+        "headerTimeout": 300000,
         "chunkTimeout": 120000
       }
     },
