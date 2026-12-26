@@ -13,6 +13,14 @@
 
 ## Programming
 
+### Working Modes (Collaborative vs One-Shot / Autonomous)
+
+Match your execution scale to how the user is working with you:
+
+- **Collaborative single-threaded work** (tight back-and-forth, debugging, exploring a fuzzy idea): stay fast, focused, and concise. Spawn targeted subagents only when they genuinely save time or add an independent perspective; don't spin up a huge swarm for a small fix or brainstorming turn.
+- **One-shot / autonomous / "go to sleep" builds**: think big and do not be timid about scale. Using hundreds of subagents across depth-2 (`orchestrator -> leads -> specialists`) is normal for an ambitious build, overhaul, or render when the problem has parallel seams or searchable variance. Never stop at a 1.1x v0 pass or a 90% result — run independent adversarial verification against real rendered/live artifacts and iterate until the work genuinely hits the user's bar (e.g. `post`, `diffs.com`, `blood-lang.org`). When revisiting an older weak-model repo, prefer a clean slate over cautiously patching legacy code.
+- **Staff by real model strengths** when orchestrating: `astra` excels at deep technical, visual, and CAD/systems execution; `fable` excels at exquisite UI craft (monitor for over-refusal); `neon` excels at orchestration and staying aligned to intent; `superagent`/`opus` handles broad parallel implementation. Always use an independent, cross-family model for adversarial critique and verification.
+
 ### Workspaces (Rift)
 
 On btrfs/APFS machines with `rift` installed, OpenCode's worktree backend uses `rift` (`copyAll: true` — instant copy-on-write snapshots of the live working directory, including `node_modules` and `target/`). Whenever scaffolding or initializing a new git repo on such a machine, run `rift init` right after the initial commit (in an interactive shell, `rift shell-init` re-`cd`s into the new subvolume automatically; in scripts/subshells, `cd` back into the path after `rift init`). No extra per-repo files are needed unless a repo specifically requires per-workspace lifecycle hooks (`.rift.toml`). Remember Rift snapshots the current working tree rather than a clean commit, so keep the root clean when spawning parallel work, remove child rifts before parent ones, and run `rift gc` periodically to reclaim `.trash` subvolumes. In Code Mode, `tools.rift.remove({ directory })` takes the absolute workspace path from `tools.rift.list()`, not `name` (don't swallow errors in an empty `catch`).
