@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { createSignal, onMount, Show } from "solid-js"
+import { createMemo, createSignal, For, onMount, Show } from "solid-js"
 import { Tell } from "./rpc"
 
 // The approval half of tell's cosign, and its only prompt. The server part
@@ -148,6 +148,126 @@ export default Plugin.define({
       },
     } as any)
 
+    // Session panel to inspect full incoming peer tells and triggered automation/eventsd payloads.
+    const extractTellOrEvent = (msg: any): { id: string; kind: "tell" | "event"; title: string; body: string; time: number } | null => {
+      const meta = msg?.metadata ?? {}
+      const text = typeof msg?.text === "string"
+        ? msg.text
+        : Array.isArray(msg?.parts)
+          ? msg.parts.map((p: any) => p?.text ?? "").filter(Boolean).join("\n")
+          : ""
+      if (!text) return null
+      if (meta.tell || text.includes("<message from=")) {
+        const match = text.match(/<message\s+from="([^"]+)"[^>]*>\n([\s\S]*?)\n<\/message>/)
+        const handle = meta.tell?.handle ?? match?.[1] ?? "peer"
+        const body = match?.[2] ?? text
+        return {
+          id: String(msg.id ?? Math.random()),
+          kind: "tell",
+          title: `tell ← ${handle}`,
+          body: body.trim(),
+          time: Number(msg?.time?.created ?? meta.tell?.sentAt ?? 0),
+        }
+      }
+      if (meta.source === "automation" || meta.automation) {
+        const name = meta.automation?.name ?? msg.description ?? "Automation"
+        return {
+          id: String(msg.id ?? Math.random()),
+          kind: "event",
+          title: `event ← ${name}`,
+          body: text.trim(),
+          time: Number(msg?.time?.created ?? meta.automation?.dueAt ?? 0),
+        }
+      }
+      return null
+    }
+
+    const InboxPanel = (props: { panel: any }) => {
+      const plugin = usePlugin()
+      const [index, setIndex] = createSignal(0)
+      onMount(() => {
+        void plugin.data.session.message.sync(props.panel.sessionID).catch(() => {})
+      })
+      const items = createMemo(() => {
+        const list = (plugin.data.session.message.list(props.panel.sessionID) ?? []) as any[]
+        return list.map(extractTellOrEvent).filter((x): x is NonNullable<typeof x> => Boolean(x)).reverse()
+      })
+      const active = createMemo(() => {
+        const all = items()
+        if (!all.length) return undefined
+        const i = Math.max(0, Math.min(index(), all.length - 1))
+        return all[i]
+      })
+      plugin.keymap.layer(() => ({
+        commands: [
+          {
+            id: "tell.inbox.prev",
+            bind: "k",
+            run: () => setIndex((i) => Math.max(0, i - 1)),
+          },
+          {
+            id: "tell.inbox.next",
+            bind: "j",
+            run: () => setIndex((i) => Math.min(Math.max(0, items().length - 1), i + 1)),
+          },
+          {
+            id: "tell.inbox.fullscreen",
+            bind: "f",
+            run: () => props.panel.toggleFullscreen(),
+          },
+          {
+            id: "tell.inbox.close",
+            bind: "escape",
+            run: () => props.panel.close(),
+          },
+        ],
+      }))
+      return (
+        <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} gap={1}>
+          <text fg={plugin.theme.text.base}>
+            <b>Incoming Tells & Events ({items().length})</b>
+          </text>
+          <Show
+            when={items().length > 0}
+            fallback={<text fg={plugin.theme.text.muted ?? plugin.theme.text.base}>No peer tells or automation events in this session yet.</text>}
+          >
+            <box flexDirection="column">
+              <For each={items().slice(0, 8)}>
+                {(item, i) => (
+                  <text fg={i() === index() ? plugin.theme.text.accent ?? plugin.theme.text.base : plugin.theme.text.base}>
+                    {i() === index() ? "▸ " : "  "}
+                    {item.title}
+                    {item.time ? ` (${new Date(item.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})` : ""}
+                  </text>
+                )}
+              </For>
+            </box>
+            <Show when={active()}>
+              {(sel) => (
+                <scrollbox flexGrow={1} focused>
+                  <text fg={plugin.theme.text.base} wrapMode="word">
+                    {sel().body}
+                  </text>
+                </scrollbox>
+              )}
+            </Show>
+          </Show>
+          <text fg={plugin.theme.text.muted ?? plugin.theme.text.base}>
+            j/k select · ↑↓ scroll · f fullscreen · esc close
+          </text>
+        </box>
+      )
+    }
+
+    context.ui.slot({
+      append: "session.panel",
+      render: (panel: any) => (
+        <Show when={panel.name === "dotagents.tell.inbox"}>
+          <InboxPanel panel={panel} />
+        </Show>
+      ),
+    } as any)
+
     context.keymap.layer(() => ({
       mode: "global",
       commands: [
@@ -162,6 +282,18 @@ export default Plugin.define({
             const request = pending().find((item) => here(item, route?.sessionID)) ?? pending()[0]
             if (request) open(request)
             else context.ui.toast.show({ message: "No cosign is waiting." } as any)
+          },
+        },
+        {
+          id: "tell.inbox.open",
+          title: "Inspect incoming tells & events",
+          group: "Tell",
+          palette: true,
+          slash: { name: "tells", aliases: ["inbox"] },
+          run: () => {
+            const current = context.ui.panel.current()
+            if (current?.name === "dotagents.tell.inbox") context.ui.panel.close()
+            else context.ui.panel.open("dotagents.tell.inbox")
           },
         },
       ],

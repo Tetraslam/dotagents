@@ -7,12 +7,16 @@
 //
 // Zero runtime dependencies. Node 24+.
 
+import { execFile, spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
+
+const execFileAsync = promisify(execFile)
 
 const SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
 const SKILLS_EXTENSION_ID = "io.modelcontextprotocol/skills"
@@ -79,6 +83,57 @@ const TOOLS = [
         source: { type: "string", description: "Optional producer filter." },
         limit: { type: "integer", minimum: 1, maximum: 200, description: "Max events to return (default 20)." },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "watch_k8s",
+    description:
+      "Watch a Kubernetes Job inside eventsd (zero LLM tokens) using streaming `kubectl get job -w` with automatic reconnect. Emits an event on `topic` (default `k8s.job.<name>`) when the job reaches Complete, Failed, NotFound, or deadline. Pair with an event-triggered OpenCode automation (`trigger: { type: 'event', server: 'events', event: 'signal', args: { topic } }`) so your session wakes automatically.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job: { type: "string", description: "Kubernetes Job name." },
+        namespace: { type: "string", description: 'Kubernetes namespace (default "jobs").' },
+        context: { type: "string", description: "Optional kubectl --context (e.g. \"mistral\")." },
+        topic: { type: "string", description: 'Event topic to emit on completion (default "k8s.job.<job>").' },
+        deadlineSec: { type: "integer", minimum: 30, maximum: 86400, description: "Max seconds to watch before emitting timeout (default 14400 = 4h)." },
+      },
+      required: ["job"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "watch_command",
+    description:
+      "Run a lightweight local check command on a cadence inside eventsd (zero LLM tokens) until a terminal condition hits, then emit an event on `topic`. Ideal for Modal apps, long builds, training runs, or HTTP endpoints without spawning sleep-and-poll agent loops.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        topic: { type: "string", description: 'Event topic to emit when done/failed/timed out (e.g. "modal.done").' },
+        command: { type: "string", description: "Shell command run via `bash -lc` each tick." },
+        intervalSec: { type: "integer", minimum: 5, maximum: 1800, description: "Seconds between checks (default 30)." },
+        doneRegex: { type: "string", description: "Regex matched against combined stdout+stderr that marks success. If omitted alongside failRegex, exit code 0 marks success." },
+        failRegex: { type: "string", description: "Regex matched against combined stdout+stderr that marks failure." },
+        deadlineSec: { type: "integer", minimum: 15, maximum: 86400, description: "Max seconds to watch (default 7200 = 2h)." },
+        cwd: { type: "string", description: "Optional working directory for the command." },
+      },
+      required: ["topic", "command"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "watches",
+    description: "List active background watches running inside eventsd.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "unwatch",
+    description: "Cancel an active background watch by ID.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string", description: "Watch ID returned by watch_k8s, watch_command, or watches." } },
+      required: ["id"],
       additionalProperties: false,
     },
   },
@@ -313,6 +368,293 @@ export function createEventBus(options = {}) {
   const ring = []
   const streams = new Set()
   const tokens = new Map() // token -> { topic, source, expiresAt }
+  const activeWatches = new Map() // id -> { id, kind, topic, startedAt, deadlineAt, meta, cancel }
+
+  function classifyK8sJob(obj) {
+    if (!obj || typeof obj !== "object") return null
+    const st = obj.status || {}
+    const conds = Array.isArray(st.conditions) ? st.conditions : []
+    for (const c of conds) {
+      if (c?.status === "True" && (c.type === "Complete" || c.type === "SuccessCriteriaMet")) {
+        return { outcome: "succeeded", reason: c.reason || c.type, message: c.message || "", status: st }
+      }
+      if (c?.status === "True" && (c.type === "Failed" || c.type === "FailureTarget")) {
+        return { outcome: "failed", reason: c.reason || c.type, message: c.message || "", status: st }
+      }
+    }
+    return null
+  }
+
+  function startK8sWatch({ job, namespace = "jobs", context, topic, deadlineSec = 14400 }) {
+    if (typeof job !== "string" || !job.trim()) throw new Error("`job` must be a non-empty string")
+    const jobName = job.trim()
+    const ns = typeof namespace === "string" && namespace.trim() ? namespace.trim() : "jobs"
+    const ctxName = typeof context === "string" && context.trim() ? context.trim() : null
+    const evTopic = typeof topic === "string" && topic.trim() ? topic.trim() : `k8s.job.${jobName}`
+    const ttlMs = Math.max(30, Math.min(86400, Number(deadlineSec) || 14400)) * 1000
+    const id = `wk8s_${randomUUID().slice(0, 10)}`
+    const startedAt = Date.now()
+    const deadlineAt = startedAt + ttlMs
+
+    let stopped = false
+    let child = null
+    let retryTimer = null
+
+    const finish = (outcome, extra = {}) => {
+      if (stopped) return
+      stopped = true
+      clearTimeout(deadlineTimer)
+      if (retryTimer) clearTimeout(retryTimer)
+      if (child && !child.killed) {
+        try { child.kill("SIGTERM") } catch {}
+      }
+      activeWatches.delete(id)
+      emit({
+        topic: evTopic,
+        source: "eventsd.watch_k8s",
+        data: {
+          watchId: id,
+          job: jobName,
+          namespace: ns,
+          ...(ctxName ? { context: ctxName } : {}),
+          outcome,
+          elapsedSec: Math.round((Date.now() - startedAt) / 1000),
+          ...extra,
+        },
+      })
+    }
+
+    const cancel = () => {
+      if (stopped) return false
+      stopped = true
+      clearTimeout(deadlineTimer)
+      if (retryTimer) clearTimeout(retryTimer)
+      if (child && !child.killed) {
+        try { child.kill("SIGTERM") } catch {}
+      }
+      activeWatches.delete(id)
+      return true
+    }
+
+    const deadlineTimer = setTimeout(() => finish("timeout", { message: `Deadline of ${Math.round(ttlMs / 1000)}s reached` }), ttlMs)
+    deadlineTimer.unref?.()
+
+    const baseArgs = [...(ctxName ? ["--context", ctxName] : []), "-n", ns, "get", "job", jobName]
+
+    let consecutiveErrors = 0
+    const connect = () => {
+      if (stopped) return
+      // First check current state via one-shot JSON (catches already-finished jobs immediately)
+      execFile("kubectl", [...baseArgs, "--request-timeout=15s", "-o", "json"], { maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+        if (stopped) return
+        if (err) {
+          const msg = (stderr || err.message || "").trim()
+          if (/NotFound|not found/i.test(msg)) {
+            return finish("not_found", { message: msg.slice(0, 300) })
+          }
+          consecutiveErrors += 1
+          if (consecutiveErrors >= 8) {
+            return finish("error", { message: msg.slice(0, 300) })
+          }
+          const backoff = Math.min(30_000, 2_000 * consecutiveErrors)
+          retryTimer = setTimeout(connect, backoff)
+          retryTimer.unref?.()
+          return
+        }
+        consecutiveErrors = 0
+        try {
+          const obj = JSON.parse(stdout)
+          const terminal = classifyK8sJob(obj)
+          if (terminal) return finish(terminal.outcome, terminal)
+          const rv = obj?.metadata?.resourceVersion
+          const watchArgs = [...baseArgs, "-w", "--output-watch-events", "-o", "json", ...(rv ? [`--resource-version=${rv}`] : [])]
+          child = spawn("kubectl", watchArgs, { stdio: ["ignore", "pipe", "pipe"] })
+          let buf = ""
+          let errBuf = ""
+          const parseStream = () => {
+            // kubectl -o json emits pretty-printed JSON objects separated by newlines; track brace depth
+            let depth = 0
+            let inStr = false
+            let esc = false
+            let start = -1
+            let lastEnd = 0
+            for (let i = 0; i < buf.length; i++) {
+              const ch = buf[i]
+              if (inStr) {
+                if (esc) esc = false
+                else if (ch === "\\") esc = true
+                else if (ch === '"') inStr = false
+                continue
+              }
+              if (ch === '"') { inStr = true; continue }
+              if (ch === "{") {
+                if (depth === 0) start = i
+                depth += 1
+              } else if (ch === "}") {
+                depth -= 1
+                if (depth === 0 && start !== -1) {
+                  const chunk = buf.slice(start, i + 1)
+                  lastEnd = i + 1
+                  start = -1
+                  try {
+                    const ev = JSON.parse(chunk)
+                    if (ev?.type === "DELETED") {
+                      finish("deleted", { message: "Job was deleted" })
+                      return
+                    }
+                    const target = ev?.object ?? ev
+                    const term = classifyK8sJob(target)
+                    if (term) {
+                      finish(term.outcome, term)
+                      return
+                    }
+                  } catch {}
+                }
+              }
+            }
+            if (lastEnd > 0) buf = buf.slice(lastEnd)
+          }
+          child.stdout.on("data", (chunk) => {
+            buf += chunk.toString("utf8")
+            parseStream()
+          })
+          child.stderr.on("data", (chunk) => {
+            errBuf = (errBuf + chunk.toString("utf8")).slice(-1000)
+          })
+          child.on("close", () => {
+            child = null
+            if (stopped) return
+            // Watch streams naturally time out on apiserver every ~5-10m; reconnect cleanly
+            retryTimer = setTimeout(connect, 2_000)
+            retryTimer.unref?.()
+          })
+          child.on("error", () => {
+            child = null
+            if (stopped) return
+            retryTimer = setTimeout(connect, 5_000)
+            retryTimer.unref?.()
+          })
+        } catch (parseErr) {
+          retryTimer = setTimeout(connect, 5_000)
+          retryTimer.unref?.()
+        }
+      })
+    }
+
+    const entry = {
+      id,
+      kind: "k8s",
+      topic: evTopic,
+      startedAt,
+      deadlineAt,
+      meta: { job: jobName, namespace: ns, ...(ctxName ? { context: ctxName } : {}) },
+      cancel,
+    }
+    activeWatches.set(id, entry)
+    connect()
+    return { id, kind: "k8s", topic: evTopic, startedAt, deadlineAt, meta: entry.meta }
+  }
+
+  function startCommandWatch({ topic, command, intervalSec = 30, doneRegex, failRegex, deadlineSec = 7200, cwd }) {
+    if (typeof topic !== "string" || !topic.trim()) throw new Error("`topic` must be a non-empty string")
+    if (typeof command !== "string" || !command.trim()) throw new Error("`command` must be a non-empty string")
+    const evTopic = topic.trim()
+    const cmd = command.trim()
+    const intervalMs = Math.max(5, Math.min(1800, Number(intervalSec) || 30)) * 1000
+    const ttlMs = Math.max(15, Math.min(86400, Number(deadlineSec) || 7200)) * 1000
+    const doneRe = doneRegex ? new RegExp(doneRegex) : null
+    const failRe = failRegex ? new RegExp(failRegex) : null
+    const id = `wcmd_${randomUUID().slice(0, 10)}`
+    const startedAt = Date.now()
+    const deadlineAt = startedAt + ttlMs
+
+    let stopped = false
+    let tickTimer = null
+    let ticks = 0
+    let lastOutput = ""
+
+    const finish = (outcome, extra = {}) => {
+      if (stopped) return
+      stopped = true
+      clearTimeout(deadlineTimer)
+      if (tickTimer) clearTimeout(tickTimer)
+      activeWatches.delete(id)
+      emit({
+        topic: evTopic,
+        source: "eventsd.watch_command",
+        data: {
+          watchId: id,
+          outcome,
+          ticks,
+          elapsedSec: Math.round((Date.now() - startedAt) / 1000),
+          output: lastOutput.slice(-1500),
+          ...extra,
+        },
+      })
+    }
+
+    const cancel = () => {
+      if (stopped) return false
+      stopped = true
+      clearTimeout(deadlineTimer)
+      if (tickTimer) clearTimeout(tickTimer)
+      activeWatches.delete(id)
+      return true
+    }
+
+    const deadlineTimer = setTimeout(() => finish("timeout", { message: `Deadline of ${Math.round(ttlMs / 1000)}s reached` }), ttlMs)
+    deadlineTimer.unref?.()
+
+    const tick = async () => {
+      if (stopped) return
+      ticks += 1
+      try {
+        const { stdout, stderr } = await execFileAsync("bash", ["-lc", cmd], {
+          cwd: cwd || undefined,
+          timeout: Math.min(60_000, Math.max(10_000, intervalMs - 1_000)),
+          maxBuffer: 2 * 1024 * 1024,
+        })
+        lastOutput = `${stdout}${stderr ? `\n${stderr}` : ""}`.trim()
+        if (failRe && failRe.test(lastOutput)) return finish("failed", { exitCode: 0 })
+        if (doneRe) {
+          if (doneRe.test(lastOutput)) return finish("succeeded", { exitCode: 0 })
+        } else if (!failRe) {
+          return finish("succeeded", { exitCode: 0 })
+        }
+      } catch (err) {
+        lastOutput = `${err.stdout || ""}${err.stderr ? `\n${err.stderr}` : "" || err.message || ""}`.trim()
+        if (failRe && failRe.test(lastOutput)) return finish("failed", { exitCode: err.code ?? 1 })
+        if (doneRe && doneRe.test(lastOutput)) return finish("succeeded", { exitCode: err.code ?? 1 })
+      }
+      if (!stopped) {
+        tickTimer = setTimeout(tick, intervalMs)
+        tickTimer.unref?.()
+      }
+    }
+
+    const entry = {
+      id,
+      kind: "command",
+      topic: evTopic,
+      startedAt,
+      deadlineAt,
+      meta: { command: cmd.slice(0, 120), intervalSec: Math.round(intervalMs / 1000) },
+      cancel,
+    }
+    activeWatches.set(id, entry)
+    void tick()
+    return { id, kind: "command", topic: evTopic, startedAt, deadlineAt, meta: entry.meta }
+  }
+
+  function listWatches() {
+    return Array.from(activeWatches.values()).map(({ cancel: _c, ...rest }) => rest)
+  }
+
+  function cancelWatch(id) {
+    const entry = activeWatches.get(id)
+    if (!entry) return false
+    return entry.cancel()
+  }
 
   function mintToken({ topic = "*", source = null, ttlMs = 3_600_000 } = {}) {
     const now = Date.now()
@@ -573,6 +915,29 @@ export function createEventBus(options = {}) {
               content: [{ type: "text", text: JSON.stringify({ seq, events: items }) }],
             })
           }
+          if (name === "watch_k8s") {
+            const w = startK8sWatch(args)
+            return reply({
+              content: [{ type: "text", text: JSON.stringify(w) }],
+            })
+          }
+          if (name === "watch_command") {
+            const w = startCommandWatch(args)
+            return reply({
+              content: [{ type: "text", text: JSON.stringify(w) }],
+            })
+          }
+          if (name === "watches") {
+            return reply({
+              content: [{ type: "text", text: JSON.stringify({ watches: listWatches() }) }],
+            })
+          }
+          if (name === "unwatch") {
+            const removed = cancelWatch(String(args.id ?? ""))
+            return reply({
+              content: [{ type: "text", text: JSON.stringify({ id: args.id, removed }) }],
+            })
+          }
           return fail(-32601, `Unknown tool: ${name}`)
         } catch (err) {
           return reply({
@@ -759,6 +1124,7 @@ export function createEventBus(options = {}) {
     streams: () => streams.size,
     close: () =>
       new Promise((done) => {
+        for (const w of activeWatches.values()) w.cancel()
         for (const s of streams) s.close()
         streams.clear()
         server.close(() => done())

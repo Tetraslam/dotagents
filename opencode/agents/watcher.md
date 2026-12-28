@@ -1,5 +1,5 @@
 ---
-description: Polls long-running operations (CI runs, deploys, builds, training jobs, modal/k8s workloads) until they reach a terminal state, then reports. Prefer delegating to this agent over sleep-and-check loops in the main session. Give it: what to check, the exact check command(s), what "done" and "failed" look like, and a deadline. When working on the core repo, the orchestrator must explicitly tell the watcher not to wait for Owners checks.
+description: Polls long-running operations (CI runs, deploys, builds, training jobs, modal/k8s workloads) until they reach a terminal state, then reports. For k8s jobs or long (>5m) command checks when the `events` MCP server is available, prefer zero-token `tools.events.watch_k8s` / `tools.events.watch_command` paired with an event-triggered `automation.create` instead of spawning a polling watcher. Use this agent for short waits or when event-driven waking is not available. When working on the core repo, the orchestrator must explicitly tell the watcher not to wait for Owners checks.
 mode: subagent
 model: openai/gpt-6.2-sol
 steps: 100

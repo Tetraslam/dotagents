@@ -46,3 +46,35 @@ await tools.automation.create({
 - `args.source` optionally filters by producer name.
 - Use `action.type = "code"` when you want a zero-token filter in Code Mode that only wakes the session (`return { send: { prompt } }`) if a condition holds.
 - Topic naming convention: `<domain>.<event>` (e.g. `post.urgent`, `printer.done`, `printer.fail`, `nerv.fill`, `inbox.capture`, `build.done`).
+
+## Zero-token background watches (k8s jobs, Modal, builds, endpoints)
+
+Never burn agent turns in `sleep N && kubectl get job ...` loops when `eventsd` is running. Register a one-shot event automation **first**, then start the watch inside `eventsd` — your session sleeps at zero token cost and wakes the instant the job finishes:
+
+```js
+const topic = "k8s.job.harbor-driver-lcb"
+await tools.automation.create({
+  name: "Watch harbor-driver-lcb",
+  trigger: { type: "event", server: "events", event: "signal", args: { topic } },
+  action: {
+    type: "prompt",
+    prompt: "k8s job harbor-driver-lcb reached a terminal state. Inspect the event payload, delete this one-shot automation, and report or continue.",
+  },
+})
+await tools.events.watch_k8s({ job: "harbor-driver-lcb", namespace: "jobs", context: "mistral", topic })
+```
+
+For non-k8s checks (Modal, training jobs, builds, HTTP):
+
+```js
+await tools.events.watch_command({
+  topic: "modal.qwen-eval",
+  command: "modal app list | grep my-app",
+  intervalSec: 30,
+  doneRegex: "stopped|completed",
+  failRegex: "failed|error",
+  deadlineSec: 7200,
+})
+```
+
+Inspect or cancel running watches with `tools.events.watches({})` and `tools.events.unwatch({ id })`.

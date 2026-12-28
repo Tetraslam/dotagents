@@ -269,3 +269,53 @@ test("MCP Skills (SEP-2640) advertises, lists, gets, and reads SKILL.md with ver
   }
 })
 
+test("watch_command emits terminal event on regex match and supports watches/unwatch", async () => {
+  const { url, cleanup } = await startBus()
+  try {
+    const startRes = await rpc(url, "tools/call", {
+      name: "watch_command",
+      arguments: {
+        topic: "test.watch.done",
+        command: "echo 'job_state=COMPLETED'",
+        intervalSec: 5,
+        doneRegex: "COMPLETED",
+        deadlineSec: 30,
+      },
+    })
+    const started = JSON.parse(startRes.result.content[0].text)
+    assert.match(started.id, /^wcmd_/)
+
+    // Wait briefly for the first tick to fire and emit
+    let evs = []
+    for (let i = 0; i < 20; i++) {
+      const rec = await rpc(url, "tools/call", { name: "recent", arguments: { topic: "test.watch.done", limit: 5 } })
+      evs = JSON.parse(rec.result.content[0].text).events
+      if (evs.length > 0) break
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    assert.equal(evs.length, 1)
+    assert.equal(evs[0].data.outcome, "succeeded")
+    assert.match(evs[0].data.output, /COMPLETED/)
+
+    // Test watches + unwatch on a long-running watch
+    const slowRes = await rpc(url, "tools/call", {
+      name: "watch_command",
+      arguments: {
+        topic: "test.watch.never",
+        command: "echo still_running",
+        intervalSec: 60,
+        doneRegex: "NEVER_MATCHES",
+        deadlineSec: 120,
+      },
+    })
+    const slow = JSON.parse(slowRes.result.content[0].text)
+    const listed = JSON.parse((await rpc(url, "tools/call", { name: "watches", arguments: {} })).result.content[0].text)
+    assert.ok(listed.watches.some((w) => w.id === slow.id))
+
+    const cancelled = JSON.parse((await rpc(url, "tools/call", { name: "unwatch", arguments: { id: slow.id } })).result.content[0].text)
+    assert.equal(cancelled.removed, true)
+  } finally {
+    await cleanup()
+  }
+})
+
