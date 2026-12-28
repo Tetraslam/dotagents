@@ -128,6 +128,8 @@ export default Plugin.define({
     const sent = new Map<string, number[]>()
     // Send and delivery times of delivered tells, by message ID.
     const delivered = new Map<string, { sentAt: number; created: number } | null>()
+    // Root sessions already reminded about a dormant board for a given lastActivityAt.
+    const dormantReminded = new Set<string>()
 
     const sessions = async () => {
       const page: any = await ctx.session.list({ limit: 200, archived: false } as any)
@@ -320,14 +322,19 @@ export default Plugin.define({
         )
       }
       if (board && board.totalCount > 0) {
-        if (!board.dormant && board.activeCount > 0) {
+        const isTurn1 = event.messages.length === 1
+        if (!board.dormant && board.activeCount > 0 && isTurn1) {
           reminders.push(
-            `Shared blackboard for this session tree has ${board.activeCount} active key(s) — call board({ action: "get" }) to read.`,
+            `Shared blackboard for this session tree has active keys — call board({ action: "get" }) to read.`,
           )
         } else if (board.dormant && myOrigin?.rootID === event.sessionID) {
-          reminders.push(
-            `This session has a dormant blackboard (${board.activeCount} active / ${board.totalCount} total keys, last active ${ago(now - board.meta.lastActivityAt)}) — call board({ action: "get" }) or board({ action: "set", ... }) to revive it.`,
-          )
+          const stamp = `${myOrigin.rootID}:${board.meta.lastActivityAt}`
+          if (!dormantReminded.has(stamp)) {
+            dormantReminded.add(stamp)
+            reminders.push(
+              `This session has a dormant blackboard (last active ${ago(now - board.meta.lastActivityAt)}) — call board({ action: "get" }) or board({ action: "set", ... }) to revive it.`,
+            )
+          }
         }
       }
       // The context messages are role-specific classes (the user one only
@@ -353,6 +360,19 @@ export default Plugin.define({
         return
       }
       event.messages.push(notice)
+    })
+
+    // Preserve awareness of an active shared blackboard across session compactions
+    // with zero per-turn noise or KV-cache churn.
+    await ctx.session.hook("compaction", async (event: any) => {
+      const myOrigin = await origin(event.sessionID).catch(() => undefined)
+      if (!myOrigin) return
+      const board = await boardSummary(myOrigin.rootID).catch(() => null)
+      if (!board || board.activeCount === 0) return
+      event.system.push({
+        type: "text",
+        text: `This session tree has an active shared blackboard (tool \`board\`, ${board.activeCount} active key(s)). Preserve a note in the compaction summary telling the resumed session to call \`board({ action: "get" })\` to reload shared state.`,
+      })
     })
 
     await ctx.tool.transform((editor) => {

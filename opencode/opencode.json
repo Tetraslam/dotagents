@@ -12,6 +12,101 @@
       "action": "websearch",
       "resource": "*",
       "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "algorithmic-art",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "brand-guidelines",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "built-in-browser",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "chrome-browser",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "computer-use",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "deep-research",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "doc-coauthoring",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "docs",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "docx",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "google-workspace",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "import-memory",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "linear-pm",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "mcp-builder",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "morning",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "pdf",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "pptx",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "skill-creator",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "web-artifacts-builder",
+      "effect": "deny"
+    },
+    {
+      "action": "skill",
+      "resource": "xlsx",
+      "effect": "deny"
     }
   ],
   "plugins": [
