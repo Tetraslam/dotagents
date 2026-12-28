@@ -37,6 +37,7 @@ The agent should:
 | neon | `litellm/vertex_ai/gemini-4-neon` | |
 | watcher | `openai/gpt-6.2-sol` | |
 | fable | `claude-agent/fable` | |
+| deepseek | `openrouter/deepseek/deepseek-v4.1-flash` | `litellm/aire/ds-v4.1-flash` |
 
 The `gateway-routes` plugin probes the gateway every 15 seconds (`interval`) and switches the first three agents between columns, so the same config works on and off the gateway's network. It only sees built-in agents, and an agent's `model` set in `opencode.json` or an agent file wins over it, so routed agents leave `model` unset. Change routes in the plugin's `agents` option.
 

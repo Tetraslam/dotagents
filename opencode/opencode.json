@@ -127,6 +127,10 @@
           "title": {
             "gateway": "litellm/aire/ds-v4.1-flash",
             "fallback": "openai/gpt-6-luna"
+          },
+          "deepseek": {
+            "gateway": "litellm/aire/ds-v4.1-flash",
+            "fallback": "openrouter/deepseek/deepseek-v4.1-flash"
           }
         }
       }

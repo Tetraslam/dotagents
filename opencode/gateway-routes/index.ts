@@ -8,10 +8,10 @@ import { Plugin } from "@opencode/plugin"
 //   agents    { "<agent id>": { "gateway": "<model>", "fallback": "<model>" } }
 //   interval  probe period in milliseconds (default 60000)
 //
-// Agent transforms run before configuration is merged, so this only sees
-// built-in agents (explore, general, title, ...), and an agent's `model` in
-// opencode.json or an agent file overrides the choice made here. Leave
-// `model` unset for every agent listed in `agents`.
+// Agent transforms run before or alongside config merging; an agent's explicit
+// `model` in opencode.json or an agent markdown file overrides the choice made
+// here. Leave `model` unset for every agent listed in `agents` (both built-ins
+// like explore/general/title and custom agents like deepseek).
 
 type Route = { gateway: string; fallback: string }
 
@@ -52,7 +52,6 @@ export default Plugin.define({
 
     await ctx.agent.transform((editor) => {
       for (const [id, route] of Object.entries(agents)) {
-        if (!editor.get(id)) continue
         editor.update(id, (agent) => {
           agent.model = ref(up ? route.gateway : route.fallback)
         })
