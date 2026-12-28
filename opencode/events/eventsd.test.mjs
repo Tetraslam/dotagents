@@ -319,3 +319,43 @@ test("watch_command emits terminal event on regex match and supports watches/unw
   }
 })
 
+test("persisted watches restore automatically after eventsd restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "eventsd-persist-"))
+  const statePath = join(dir, "events.jsonl")
+  const bus1 = createEventBus({ statePath })
+  await new Promise((r) => bus1.server.listen(0, "127.0.0.1", r))
+  const port1 = bus1.server.address().port
+  const url1 = `http://127.0.0.1:${port1}`
+  try {
+    const started = JSON.parse(
+      (
+        await rpc(url1, "tools/call", {
+          name: "watch_command",
+          arguments: {
+            topic: "test.survive",
+            command: "echo still_waiting",
+            intervalSec: 60,
+            doneRegex: "NEVER_MATCH",
+            deadlineSec: 300,
+          },
+        })
+      ).result.content[0].text,
+    )
+    await bus1.close()
+
+    // Start a fresh bus against the same statePath and confirm the watch restored
+    const bus2 = createEventBus({ statePath })
+    await new Promise((r) => bus2.server.listen(0, "127.0.0.1", r))
+    const url2 = `http://127.0.0.1:${bus2.server.address().port}`
+    try {
+      const listed = JSON.parse((await rpc(url2, "tools/call", { name: "watches", arguments: {} })).result.content[0].text)
+      assert.ok(listed.watches.some((w) => w.id === started.id && w.topic === "test.survive"))
+      await rpc(url2, "tools/call", { name: "unwatch", arguments: { id: started.id } })
+    } finally {
+      await bus2.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+

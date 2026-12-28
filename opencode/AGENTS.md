@@ -28,7 +28,7 @@ On btrfs/APFS machines with `rift` installed, OpenCode's worktree backend uses `
 ### Zero-Token Waits & Headless Shells
 
 - For Kubernetes jobs or long (>5m) command checks when the `events` MCP server is connected, prefer `tools.events.watch_k8s` / `tools.events.watch_command` paired with an event-triggered `automation.create` (register the automation first, then start the watch) instead of `sleep && kubectl` polling loops.
-- Agent shells run headless by default (`DISPLAY` / `WAYLAND_DISPLAY` / `WAYLAND_SOCKET` are stripped automatically by `mise-shims` so test binaries don't steal desktop focus; pass `KEEP_DISPLAY=1` only when intentionally launching a visible window). In Code Mode, `tools.rift.remove({ directory })` takes the absolute workspace path from `tools.rift.list()`, not `name` (don't swallow errors in an empty `catch`).
+- Agent shells run headless by default (`DISPLAY` / `WAYLAND_DISPLAY` / `WAYLAND_SOCKET` are stripped automatically by `mise-shims`). Do not prepend `unset DISPLAY ...` manually; prefix `KEEP_DISPLAY=1` only when intentionally launching a visible GUI window. In Code Mode, `tools.rift.remove({ directory })` takes the absolute workspace path from `tools.rift.list()`, not `name` (don't swallow errors in an empty `catch`).
 
 ### Systems Design
 

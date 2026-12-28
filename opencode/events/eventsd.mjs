@@ -360,6 +360,7 @@ export function createEventBus(options = {}) {
   const statePath =
     options.statePath ??
     join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "eventsd", "events.jsonl")
+  const watchesPath = statePath ? join(dirname(statePath), "watches.json") : null
   const skillPath = options.skillPath !== undefined ? options.skillPath : DEFAULT_SKILL_PATH
   const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS
   const startedAt = Date.now()
@@ -368,7 +369,23 @@ export function createEventBus(options = {}) {
   const ring = []
   const streams = new Set()
   const tokens = new Map() // token -> { topic, source, expiresAt }
-  const activeWatches = new Map() // id -> { id, kind, topic, startedAt, deadlineAt, meta, cancel }
+  const activeWatches = new Map() // id -> { id, kind, topic, startedAt, deadlineAt, meta, spec, cancel }
+
+  function persistWatches() {
+    if (!watchesPath) return
+    try {
+      mkdirSync(dirname(watchesPath), { recursive: true })
+      const list = Array.from(activeWatches.values()).map(({ id, kind, topic, startedAt: s, deadlineAt: d, spec }) => ({
+        id,
+        kind,
+        topic,
+        startedAt: s,
+        deadlineAt: d,
+        spec,
+      }))
+      writeFileSync(watchesPath, JSON.stringify(list, null, 2) + "\n", "utf8")
+    } catch {}
+  }
 
   function classifyK8sJob(obj) {
     if (!obj || typeof obj !== "object") return null
@@ -385,16 +402,17 @@ export function createEventBus(options = {}) {
     return null
   }
 
-  function startK8sWatch({ job, namespace = "jobs", context, topic, deadlineSec = 14400 }) {
+  function startK8sWatch({ job, namespace = "jobs", context, topic, deadlineSec = 14400 }, restored = null) {
     if (typeof job !== "string" || !job.trim()) throw new Error("`job` must be a non-empty string")
     const jobName = job.trim()
     const ns = typeof namespace === "string" && namespace.trim() ? namespace.trim() : "jobs"
     const ctxName = typeof context === "string" && context.trim() ? context.trim() : null
     const evTopic = typeof topic === "string" && topic.trim() ? topic.trim() : `k8s.job.${jobName}`
-    const ttlMs = Math.max(30, Math.min(86400, Number(deadlineSec) || 14400)) * 1000
-    const id = `wk8s_${randomUUID().slice(0, 10)}`
-    const startedAt = Date.now()
-    const deadlineAt = startedAt + ttlMs
+    const now = Date.now()
+    const startedAt = restored?.startedAt ?? now
+    const ttlMs = restored ? Math.max(1_000, restored.deadlineAt - now) : Math.max(30, Math.min(86400, Number(deadlineSec) || 14400)) * 1000
+    const deadlineAt = restored?.deadlineAt ?? startedAt + ttlMs
+    const id = restored?.id ?? `wk8s_${randomUUID().slice(0, 10)}`
 
     let stopped = false
     let child = null
@@ -409,6 +427,7 @@ export function createEventBus(options = {}) {
         try { child.kill("SIGTERM") } catch {}
       }
       activeWatches.delete(id)
+      persistWatches()
       emit({
         topic: evTopic,
         source: "eventsd.watch_k8s",
@@ -424,7 +443,7 @@ export function createEventBus(options = {}) {
       })
     }
 
-    const cancel = () => {
+    const cancel = (keepPersisted = false) => {
       if (stopped) return false
       stopped = true
       clearTimeout(deadlineTimer)
@@ -433,6 +452,7 @@ export function createEventBus(options = {}) {
         try { child.kill("SIGTERM") } catch {}
       }
       activeWatches.delete(id)
+      if (!keepPersisted) persistWatches()
       return true
     }
 
@@ -548,25 +568,28 @@ export function createEventBus(options = {}) {
       startedAt,
       deadlineAt,
       meta: { job: jobName, namespace: ns, ...(ctxName ? { context: ctxName } : {}) },
+      spec: { job: jobName, namespace: ns, ...(ctxName ? { context: ctxName } : {}), topic: evTopic, deadlineSec },
       cancel,
     }
     activeWatches.set(id, entry)
+    if (!restored) persistWatches()
     connect()
     return { id, kind: "k8s", topic: evTopic, startedAt, deadlineAt, meta: entry.meta }
   }
 
-  function startCommandWatch({ topic, command, intervalSec = 30, doneRegex, failRegex, deadlineSec = 7200, cwd }) {
+  function startCommandWatch({ topic, command, intervalSec = 30, doneRegex, failRegex, deadlineSec = 7200, cwd }, restored = null) {
     if (typeof topic !== "string" || !topic.trim()) throw new Error("`topic` must be a non-empty string")
     if (typeof command !== "string" || !command.trim()) throw new Error("`command` must be a non-empty string")
     const evTopic = topic.trim()
     const cmd = command.trim()
     const intervalMs = Math.max(5, Math.min(1800, Number(intervalSec) || 30)) * 1000
-    const ttlMs = Math.max(15, Math.min(86400, Number(deadlineSec) || 7200)) * 1000
+    const now = Date.now()
+    const startedAt = restored?.startedAt ?? now
+    const ttlMs = restored ? Math.max(1_000, restored.deadlineAt - now) : Math.max(15, Math.min(86400, Number(deadlineSec) || 7200)) * 1000
+    const deadlineAt = restored?.deadlineAt ?? startedAt + ttlMs
     const doneRe = doneRegex ? new RegExp(doneRegex) : null
     const failRe = failRegex ? new RegExp(failRegex) : null
-    const id = `wcmd_${randomUUID().slice(0, 10)}`
-    const startedAt = Date.now()
-    const deadlineAt = startedAt + ttlMs
+    const id = restored?.id ?? `wcmd_${randomUUID().slice(0, 10)}`
 
     let stopped = false
     let tickTimer = null
@@ -579,6 +602,7 @@ export function createEventBus(options = {}) {
       clearTimeout(deadlineTimer)
       if (tickTimer) clearTimeout(tickTimer)
       activeWatches.delete(id)
+      persistWatches()
       emit({
         topic: evTopic,
         source: "eventsd.watch_command",
@@ -593,12 +617,13 @@ export function createEventBus(options = {}) {
       })
     }
 
-    const cancel = () => {
+    const cancel = (keepPersisted = false) => {
       if (stopped) return false
       stopped = true
       clearTimeout(deadlineTimer)
       if (tickTimer) clearTimeout(tickTimer)
       activeWatches.delete(id)
+      if (!keepPersisted) persistWatches()
       return true
     }
 
@@ -639,21 +664,39 @@ export function createEventBus(options = {}) {
       startedAt,
       deadlineAt,
       meta: { command: cmd.slice(0, 120), intervalSec: Math.round(intervalMs / 1000) },
+      spec: { topic: evTopic, command: cmd, intervalSec, doneRegex, failRegex, deadlineSec, cwd },
       cancel,
     }
     activeWatches.set(id, entry)
+    if (!restored) persistWatches()
     void tick()
     return { id, kind: "command", topic: evTopic, startedAt, deadlineAt, meta: entry.meta }
   }
 
   function listWatches() {
-    return Array.from(activeWatches.values()).map(({ cancel: _c, ...rest }) => rest)
+    return Array.from(activeWatches.values()).map(({ cancel: _c, spec: _s, ...rest }) => rest)
   }
 
   function cancelWatch(id) {
     const entry = activeWatches.get(id)
     if (!entry) return false
-    return entry.cancel()
+    return entry.cancel(false)
+  }
+
+  // Restore any non-expired persisted watches on startup
+  if (watchesPath && existsSync(watchesPath)) {
+    try {
+      const saved = JSON.parse(readFileSync(watchesPath, "utf8"))
+      if (Array.isArray(saved)) {
+        const now = Date.now()
+        for (const w of saved) {
+          if (!w || !w.spec || typeof w.deadlineAt !== "number" || w.deadlineAt <= now) continue
+          if (w.kind === "k8s") startK8sWatch(w.spec, w)
+          else if (w.kind === "command") startCommandWatch(w.spec, w)
+        }
+        persistWatches()
+      }
+    } catch {}
   }
 
   function mintToken({ topic = "*", source = null, ttlMs = 3_600_000 } = {}) {
@@ -1124,7 +1167,7 @@ export function createEventBus(options = {}) {
     streams: () => streams.size,
     close: () =>
       new Promise((done) => {
-        for (const w of activeWatches.values()) w.cancel()
+        for (const w of activeWatches.values()) w.cancel(true)
         for (const s of streams) s.close()
         streams.clear()
         server.close(() => done())

@@ -4,7 +4,9 @@ import { Llama } from "./rpc"
 
 // TUI command surface for the local llama.cpp router daemon (`llama.service`).
 //
-//   /llama                 interactive model picker (load, unload, remove, pull, fit, update)
+//   /llama                 interactive model picker (load, unload, remove, pull, fit, start/stop, update)
+//   /llama start           explicitly start llama.service & register the llama provider
+//   /llama stop            stop llama.service & hide the llama provider (zero GPU/battery drain)
 //   /llama pull <spec>     resolve best quant + auto-pull vision & draft sidecars
 //   /llama fit [use-case]  browse llmfit recommendations for this GPU and pull one
 //   /llama unload          unload any loaded model to free VRAM
@@ -139,12 +141,22 @@ export default Plugin.define({
     const openManager = async () => {
       const res = await llama.list({ reload: true })
       if (!res.reachable) {
+        const startNow = await context.ui.dialog.confirm({
+          title: "llama.service is stopped",
+          message: `Local LLM router (${res.url}) is off to save battery/VRAM. Start llama.service now?`,
+          label: { confirm: "Start llama.service", cancel: "Keep off" },
+        })
+        if (!startNow) return
+        const started = await llama.start({})
+        await refreshCatalog()
         context.ui.toast.show({
-          title: "llama.cpp unreachable",
-          message: `${res.url} (${res.error ?? "check systemctl --user status llama.service"})`,
-          variant: "error",
+          title: "llama.cpp",
+          message: started.message,
+          variant: started.ok ? "success" : "error",
           duration: 5000,
         } as any)
+        if (!started.ok) return
+        await openManager()
         return
       }
       void refreshCatalog()
@@ -178,6 +190,12 @@ export default Plugin.define({
           title: "Unload all models (free VRAM)",
           value: "action:unload-all",
           category: "Actions",
+        },
+        {
+          title: "Stop llama.service (off / save battery)",
+          value: "action:stop-service",
+          category: "Actions",
+          description: "Stop the daemon and remove the llama provider until /llama start",
         },
         {
           title: "Update llama.cpp (`llama update`)",
@@ -327,6 +345,13 @@ export default Plugin.define({
         return
       }
 
+      if (picked === "action:stop-service") {
+        const out = await llama.stop({})
+        await refreshCatalog()
+        context.ui.toast.show({ title: "llama.cpp", message: out.message, variant: out.ok ? "success" : "error" } as any)
+        return
+      }
+
       if (picked === "action:update") {
         context.ui.toast.show({ title: "llama.cpp", message: "Running llama update…", variant: "info", duration: 3000 } as any)
         const out = await llama.update({})
@@ -367,7 +392,19 @@ export default Plugin.define({
               await openFitPicker(arg || undefined)
               return
             }
-            if (cmd === "unload" || cmd === "stop") {
+            if (cmd === "start") {
+              const out = await llama.start({})
+              await refreshCatalog()
+              context.ui.toast.show({ title: "llama.cpp", message: out.message, variant: out.ok ? "success" : "error" } as any)
+              return
+            }
+            if (cmd === "stop") {
+              const out = await llama.stop({})
+              await refreshCatalog()
+              context.ui.toast.show({ title: "llama.cpp", message: out.message, variant: out.ok ? "success" : "error" } as any)
+              return
+            }
+            if (cmd === "unload") {
               const out = await llama.unload(arg ? { model: arg } : {})
               context.ui.toast.show({ title: "llama.cpp", message: out.message, variant: out.ok ? "success" : "error" } as any)
               return

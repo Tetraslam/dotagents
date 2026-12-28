@@ -172,6 +172,24 @@ export const Llama = Rpc.define({
         additionalProperties: false,
       },
     },
+    start: {
+      input: { type: "object", additionalProperties: false },
+      output: {
+        type: "object",
+        properties: { ok: { type: "boolean" }, message: { type: "string" } },
+        required: ["ok", "message"],
+        additionalProperties: false,
+      },
+    },
+    stop: {
+      input: { type: "object", additionalProperties: false },
+      output: {
+        type: "object",
+        properties: { ok: { type: "boolean" }, message: { type: "string" } },
+        required: ["ok", "message"],
+        additionalProperties: false,
+      },
+    },
   },
   events: {
     pull_event: { schema: pullEvent },

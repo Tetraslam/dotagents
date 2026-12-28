@@ -1,4 +1,4 @@
-import { Plugin } from "@opencode/plugin"
+import { Model, Plugin, Provider } from "@opencode/plugin"
 import { execFile } from "node:child_process"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
@@ -283,6 +283,84 @@ export default Plugin.define({
     const service = options.service ?? "llama.service"
     const activePulls = new Set<string>()
     let sseAbort: AbortController | undefined
+    const providerID = Provider.ID.make("llama")
+    let liveModels: Array<Awaited<ReturnType<typeof fetchModels>>[number]> = []
+
+    const syncProvider = async (reload = false) => {
+      try {
+        // Strictly read-only HTTP probe: never starts llama.service on its own.
+        const url = reload ? `${baseUrl}/models?reload=1` : `${baseUrl}/models`
+        const res = await fetch(url, { signal: AbortSignal.timeout(1_000) })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const body: any = await res.json()
+        const rows: any[] = Array.isArray(body?.data) ? body.data : []
+        liveModels = rows.map((entry) => {
+          const mem = summarizeMemory(entry)
+          const args: string[] = Array.isArray(entry.status?.args) ? entry.status.args : []
+          const presetStr = String(entry.status?.preset ?? "")
+          const hasDraft =
+            args.some((a) => a.includes("draft") || a === "-md" || a === "-hfd") ||
+            /hf-repo-draft|model-draft|spec-type/.test(presetStr)
+          return {
+            id: String(entry.id ?? ""),
+            status: String(entry.status?.value ?? "unknown"),
+            source: String(entry.source ?? "unknown"),
+            contextLength: Number(entry.context_length ?? 0),
+            cudaMiB: mem.cudaMiB,
+            hostMiB: mem.hostMiB,
+            modalities: Array.isArray(entry.architecture?.input_modalities)
+              ? entry.architecture.input_modalities.map(String)
+              : ["text"],
+            hasDraft,
+            canRemove: Boolean(entry.can_remove),
+          }
+        })
+      } catch {
+        liveModels = []
+      }
+      await ctx.provider.reload().catch(() => {})
+    }
+
+    await ctx.provider.transform((editor) => {
+      if (liveModels.length === 0) return
+      const models = liveModels
+        .filter((m) => Boolean(m.id))
+        .map((m) => {
+          const base = Model.Info.default(providerID, Model.ID.make(m.id))
+          return {
+            ...base,
+            name: m.id,
+            capabilities: {
+              ...base.capabilities,
+              tools: true,
+              input: m.modalities.includes("image") ? (["text", "image"] as const) : (["text"] as const),
+              output: ["text"] as const,
+            },
+            limit: {
+              ...base.limit,
+              context: m.contextLength > 0 ? m.contextLength : base.limit.context,
+            },
+          }
+        })
+      editor.add({
+        info: {
+          ...Provider.Info.empty(providerID),
+          name: "Local (llama.cpp)",
+          activation: "enabled",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: {
+            baseURL: `${baseUrl}/v1`,
+            apiKey: "no-key",
+            headerTimeout: 600_000,
+            chunkTimeout: 300_000,
+          },
+        } as any,
+        models: models as any,
+      })
+    })
+
+    // Probe once at startup; if llama.service is stopped, liveModels stays empty and nothing polls.
+    await syncProvider(false)
 
     const fetchModels = async (reload = false) => {
       const url = reload ? `${baseUrl}/models?reload=1` : `${baseUrl}/models`
@@ -317,14 +395,50 @@ export default Plugin.define({
       list: async (input: any) => {
         try {
           const models = await fetchModels(Boolean(input?.reload))
+          liveModels = models
+          await ctx.provider.reload().catch(() => {})
           return { reachable: true, url: baseUrl, models }
         } catch (err: any) {
+          if (liveModels.length > 0) {
+            liveModels = []
+            await ctx.provider.reload().catch(() => {})
+          }
           return {
             reachable: false,
             url: baseUrl,
             models: [],
             error: err?.message ?? String(err),
           }
+        }
+      },
+
+      start: async () => {
+        try {
+          await execFileAsync("systemctl", ["--user", "start", service], { timeout: 15_000 })
+          // Wait briefly for the router to bind its port
+          for (let i = 0; i < 15; i++) {
+            await syncProvider(false)
+            if (liveModels.length > 0) {
+              return { ok: true, message: `Started ${service} (${liveModels.length} models available in /models)` }
+            }
+            await new Promise((r) => setTimeout(r, 400))
+          }
+          return { ok: true, message: `Started ${service} (still warming up; run /llama to check)` }
+        } catch (err: any) {
+          return { ok: false, message: err?.message ?? String(err) }
+        }
+      },
+
+      stop: async () => {
+        try {
+          sseAbort?.abort()
+          sseAbort = undefined
+          await execFileAsync("systemctl", ["--user", "stop", service], { timeout: 15_000 })
+          liveModels = []
+          await ctx.provider.reload().catch(() => {})
+          return { ok: true, message: `Stopped ${service} and removed llama provider (GPU/battery idle)` }
+        } catch (err: any) {
+          return { ok: false, message: err?.message ?? String(err) }
         }
       },
 
