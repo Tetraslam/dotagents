@@ -40,7 +40,20 @@ import { Tell } from "./rpc"
 // Options: liveHours (default 12): sessions active within this window count
 // as live. cosignMinutes (default 10): how long a cosign waits for the user.
 
-type Options = { liveHours?: number; cosignMinutes?: number }
+type Options = { liveHours?: number; cosignMinutes?: number; boardDormantHours?: number }
+type BoardMeta = { rootID: string; createdAt: number; lastActivityAt: number }
+type BoardItem = {
+  key: string
+  value: unknown
+  rev: number
+  by: string
+  handle: string
+  updatedAt: number
+  archived?: boolean
+  archivedBy?: string
+  archivedAt?: number
+  archiveNote?: string
+}
 type Cosign = {
   id: string
   sessionID: string
@@ -111,6 +124,7 @@ export default Plugin.define({
     const options = (ctx.options ?? {}) as Options
     const liveMs = (options.liveHours ?? 12) * 3_600_000
     const cosignMs = (options.cosignMinutes ?? 10) * 60_000
+    const boardDormantMs = (options.boardDormantHours ?? 48) * 3_600_000
     const sent = new Map<string, number[]>()
     // Send and delivery times of delivered tells, by message ID.
     const delivered = new Map<string, { sentAt: number; created: number } | null>()
@@ -188,6 +202,20 @@ export default Plugin.define({
       const now = Date.now()
       const page = await ctx.storage.scan({ prefix: "claim:", limit: 200 })
       return page.entries.map((entry) => entry.value as Claim).filter((claim) => claim.until > now)
+    }
+
+    const boardMetaKey = (rootID: string) => `board-meta:${rootID}`
+    const boardItemPrefix = (rootID: string) => `board-item:${rootID}:`
+    const boardItemKey = (rootID: string, key: string) => `board-item:${rootID}:${key}`
+
+    const boardSummary = async (rootID: string) => {
+      const meta = (await ctx.storage.get(boardMetaKey(rootID))) as BoardMeta | undefined
+      if (!meta) return null
+      const page = await ctx.storage.scan({ prefix: boardItemPrefix(rootID), limit: 500 })
+      const items = page.entries.map((e) => e.value as BoardItem)
+      const activeCount = items.filter((it) => !it.archived).length
+      const dormant = Date.now() - meta.lastActivityAt > boardDormantMs
+      return { meta, activeCount, totalCount: items.length, dormant }
     }
 
     const fields = ({ status, ...request }: Cosign) => request
@@ -279,14 +307,37 @@ export default Plugin.define({
 
       const now = Date.now()
       const held = (await claims()).filter((claim) => claim.sessionID !== event.sessionID)
+      const myOrigin = await origin(event.sessionID).catch(() => undefined)
+      const board = myOrigin ? await boardSummary(myOrigin.rootID).catch(() => null) : null
+      const reminders: string[] = []
+      if (held.length) {
+        reminders.push(
+          "Resources other sessions on this machine have claimed right now: " +
+            held
+              .map((claim) => `${claim.resource} by ${claim.handle} (${claim.sessionID}, ${span(claim.until - now)} left${claim.note ? `: ${claim.note}` : ""})`)
+              .join("; ") +
+            ". Do not disrupt these without telling the holder first.",
+        )
+      }
+      if (board && board.totalCount > 0) {
+        if (!board.dormant && board.activeCount > 0) {
+          reminders.push(
+            `Shared blackboard for this session tree has ${board.activeCount} active key(s) — call board({ action: "get" }) to read.`,
+          )
+        } else if (board.dormant && myOrigin?.rootID === event.sessionID) {
+          reminders.push(
+            `This session has a dormant blackboard (${board.activeCount} active / ${board.totalCount} total keys, last active ${ago(now - board.meta.lastActivityAt)}) — call board({ action: "get" }) or board({ action: "set", ... }) to revive it.`,
+          )
+        }
+      }
       // The context messages are role-specific classes (the user one only
       // accepts role "user"), so build the notice from a user message's class.
       // Constructing it with role "system" fails schema validation and kills
       // the whole model request.
       const Message = event.messages.find((message: any) => message.role === "user")?.constructor
-      if (!held.length || !Message) return
-      // Appended after the history, not in the system prompt, so a claim
-      // coming or going leaves the cached prefix intact.
+      if (!reminders.length || !Message) return
+      // Appended after the history, not in the system prompt, so a claim or
+      // board update leaves the cached prefix intact.
       let notice
       try {
         notice = new Message({
@@ -294,12 +345,7 @@ export default Plugin.define({
           content: [
             {
               type: "text",
-              text:
-                "<system-reminder>Resources other sessions on this machine have claimed right now: " +
-                held
-                  .map((claim) => `${claim.resource} by ${claim.handle} (${claim.sessionID}, ${span(claim.until - now)} left${claim.note ? `: ${claim.note}` : ""})`)
-                  .join("; ") +
-                ". Do not disrupt these without telling the holder first.</system-reminder>",
+              text: `<system-reminder>${reminders.join(" ")}</system-reminder>`,
             },
           ],
         })
@@ -473,6 +519,137 @@ export default Plugin.define({
             ...(input.note ? { note: String(input.note) } : {}),
           })
           return { content: `Claimed ${resource} for ${minutes} minutes.` }
+        },
+      } as any)
+
+      editor.add({
+        name: "board",
+        description:
+          'Shared, schema-free key/value blackboard scoped to the current root session tree (shared by the root session and all of its subagents at any depth). Use action "set" to write/update/revive a key, "get" to read one key or list keys (with optional prefix), and "archive" to soft-archive a key without losing provenance. Boards go dormant after 48h of inactivity rather than being wiped, and revive automatically on any read or write.',
+        input: {
+          type: "object",
+          properties: {
+            action: { type: "string", enum: ["get", "set", "archive"] },
+            key: { type: "string", description: "Key name (required for set/archive; optional exact lookup for get)." },
+            value: { description: "Any JSON value or string to store (required for set)." },
+            prefix: { type: "string", description: "Optional key prefix filter for get." },
+            includeArchived: { type: "boolean", description: "Include soft-archived keys in get (default false)." },
+            note: { type: "string", description: "Optional reason/outcome note when archiving a key." },
+            root: { type: "string", description: "Optional root session ID or handle to read another tree's board (read-only)." },
+          },
+          required: ["action"],
+          additionalProperties: false,
+        },
+        execute: async (input: any, context: any) => {
+          const action = String(input.action)
+          const caller = await origin(context.sessionID)
+          let targetRoot = caller.rootID
+          if (input.root) {
+            if (action !== "get") throw new Error('Cross-tree board access is read-only (only action "get" accepts `root`).')
+            const resolved = await resolve(String(input.root))
+            targetRoot = resolved ? (await origin(resolved.info.id)).rootID : String(input.root)
+          }
+
+          const now = Date.now()
+          const metaKey = boardMetaKey(targetRoot)
+          const existingMeta = (await ctx.storage.get(metaKey)) as BoardMeta | undefined
+          const wasDormant = Boolean(existingMeta && now - existingMeta.lastActivityAt > boardDormantMs)
+
+          const touchMeta = async () => {
+            const next: BoardMeta = {
+              rootID: targetRoot,
+              createdAt: existingMeta?.createdAt ?? now,
+              lastActivityAt: now,
+            }
+            await ctx.storage.set(metaKey, next)
+            return next
+          }
+
+          if (action === "set") {
+            const k = String(input.key ?? "").trim()
+            if (!k) throw new Error("`key` is required for board set.")
+            if (!("value" in input)) throw new Error("`value` is required for board set.")
+            const storageKey = boardItemKey(targetRoot, k)
+            const prev = (await ctx.storage.get(storageKey)) as BoardItem | undefined
+            const item: BoardItem = {
+              key: k,
+              value: input.value,
+              rev: (prev?.rev ?? 0) + 1,
+              by: context.sessionID,
+              handle: caller.from,
+              updatedAt: now,
+            }
+            await ctx.storage.set(storageKey, item)
+            await touchMeta()
+            return {
+              content: JSON.stringify({
+                ok: true,
+                revivedBoard: wasDormant,
+                rootID: targetRoot,
+                item,
+              }),
+            }
+          }
+
+          if (action === "archive") {
+            const k = String(input.key ?? "").trim()
+            if (!k) throw new Error("`key` is required for board archive.")
+            const storageKey = boardItemKey(targetRoot, k)
+            const prev = (await ctx.storage.get(storageKey)) as BoardItem | undefined
+            if (!prev) throw new Error(`No board key "${k}" exists to archive.`)
+            const item: BoardItem = {
+              ...prev,
+              rev: prev.rev + 1,
+              archived: true,
+              archivedBy: caller.from,
+              archivedAt: now,
+              ...(input.note ? { archiveNote: String(input.note) } : {}),
+            }
+            await ctx.storage.set(storageKey, item)
+            await touchMeta()
+            return {
+              content: JSON.stringify({
+                ok: true,
+                revivedBoard: wasDormant,
+                rootID: targetRoot,
+                item,
+              }),
+            }
+          }
+
+          // action === "get"
+          if (existingMeta && !input.root) {
+            await touchMeta()
+          }
+          if (input.key) {
+            const k = String(input.key).trim()
+            const item = (await ctx.storage.get(boardItemKey(targetRoot, k))) as BoardItem | undefined
+            return {
+              content: JSON.stringify({
+                rootID: targetRoot,
+                revivedBoard: wasDormant && !input.root,
+                item: item ?? null,
+              }),
+            }
+          }
+          const prefix = typeof input.prefix === "string" ? input.prefix.trim() : ""
+          const includeArchived = input.includeArchived === true
+          const page = await ctx.storage.scan({
+            prefix: boardItemPrefix(targetRoot) + prefix,
+            limit: 500,
+          })
+          const items = page.entries
+            .map((e) => e.value as BoardItem)
+            .filter((it) => includeArchived || !it.archived)
+            .sort((a, b) => a.key.localeCompare(b.key))
+          return {
+            content: JSON.stringify({
+              rootID: targetRoot,
+              revivedBoard: wasDormant && !input.root,
+              count: items.length,
+              items,
+            }),
+          }
         },
       } as any)
     })
