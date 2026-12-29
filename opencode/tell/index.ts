@@ -170,8 +170,21 @@ export default Plugin.define({
       const handle =
         (await self(root.id))?.handle ??
         `${basename(root?.location?.directory ?? "") || "~"}/${slug(root?.title)}`
+      let parentID: string | undefined
+      let parentHandle: string | undefined
+      if (info?.parentID) {
+        parentID = String(info.parentID)
+        if (parentID === String(root.id)) {
+          parentHandle = handle
+        } else {
+          const pInfo = await get(parentID).catch(() => undefined)
+          parentHandle = pInfo ? `${handle} › subagent "${pInfo.title ?? "untitled"}"` : parentID
+        }
+      }
       return {
         rootID: String(root.id),
+        parentID,
+        parentHandle,
         from: root.id === info.id ? handle : `${handle} › subagent "${info.title ?? "untitled"}"`,
         directory: String(info?.location?.directory ?? ""),
       }
@@ -209,7 +222,43 @@ export default Plugin.define({
     const boardMetaKey = (rootID: string) => `board-meta:${rootID}`
     const boardItemPrefix = (rootID: string) => `board-item:${rootID}:`
     const boardItemKey = (rootID: string, key: string) => `board-item:${rootID}:${key}`
+    const boardWatchPrefix = (rootID: string) => `board-watch:${rootID}:`
+    const boardWatchKey = (rootID: string, sessionID: string) => `board-watch:${rootID}:${sessionID}`
     const eventsUrl = (options.eventsUrl ?? process.env.EVENTS_URL ?? "http://127.0.0.1:4731").replace(/\/+$/, "")
+
+    const notifyBoardWatchers = (rootID: string, item: BoardItem, writerSessionID: string, kind: "set" | "archive") => {
+      void (async () => {
+        try {
+          const page = await ctx.storage.scan({ prefix: boardWatchPrefix(rootID), limit: 200 })
+          for (const entry of page.entries) {
+            const w = entry.value as { sessionID: string; prefixes: string[] }
+            if (!w?.sessionID || w.sessionID === writerSessionID) continue
+            const matches = Array.isArray(w.prefixes) && w.prefixes.some((p) => !p || item.key.startsWith(p))
+            if (!matches) continue
+            const target = await resolve(w.sessionID).catch(() => undefined)
+            if (!target) {
+              void ctx.storage.remove(entry.key).catch(() => {})
+              continue
+            }
+            const verb = kind === "archive" ? "archived" : "updated"
+            const desc = `board ${verb}: ${item.key} (rev ${item.rev}) by ${item.handle}`
+            await ctx.session
+              .synthetic({
+                sessionID: target.info.id,
+                text:
+                  `<board-update key="${item.key.replace(/"/g, "'")}" rev="${item.rev}" action="${kind}" by="${item.handle.replace(/"/g, "'")}">\n` +
+                  `Watched blackboard key "${item.key}" was ${verb} to rev ${item.rev} by ${item.handle}. Call board({ action: "get", key: ${JSON.stringify(item.key)} }) to read the latest value.\n` +
+                  `</board-update>`,
+                description: desc,
+                metadata: { tell: { from: writerSessionID, handle: item.handle, mode: "fyi", sentAt: Date.now(), boardKey: item.key } },
+                delivery: "queue",
+                resume: true,
+              } as any)
+              .catch(() => {})
+          }
+        } catch {}
+      })()
+    }
 
     const buildBoardSnapshot = async (rootID: string, metaIn?: BoardMeta) => {
       const meta = metaIn ?? ((await ctx.storage.get(boardMetaKey(rootID))) as BoardMeta | undefined)
@@ -407,8 +456,13 @@ export default Plugin.define({
             ". Do not disrupt these without telling the holder first.",
         )
       }
+      const isTurn1 = event.messages.length === 1
+      if (isTurn1 && myOrigin?.parentID) {
+        reminders.push(
+          `Your direct parent lead is ${myOrigin.parentHandle ?? myOrigin.parentID} (${myOrigin.parentID}) — escalate mid-flight blockers or questions to your lead with tell({ to: "parent", ... }), not the root session.`,
+        )
+      }
       if (board && board.totalCount > 0) {
-        const isTurn1 = event.messages.length === 1
         if (!board.dormant && board.activeCount > 0 && isTurn1) {
           reminders.push(
             `Shared blackboard for this session tree has active keys — call board({ action: "get" }) to read.`,
@@ -502,7 +556,7 @@ export default Plugin.define({
         input: {
           type: "object",
           properties: {
-            to: { type: "string", description: "Recipient handle or session ID." },
+            to: { type: "string", description: 'Recipient handle, session ID, or "parent" to message your direct parent lead.' },
             message: { type: "string", description: "What to say. Be specific and self-contained." },
             mode: { type: "string", enum: ["steer", "fyi"], description: 'Default "steer".' },
             cosign: {
@@ -514,7 +568,13 @@ export default Plugin.define({
           additionalProperties: false,
         },
         execute: async (input: any, context: any) => {
-          const recipient = await resolve(String(input.to))
+          let rawTo = String(input.to).trim()
+          if (rawTo.toLowerCase() === "parent") {
+            const me = await origin(context.sessionID)
+            if (!me.parentID) throw new Error('This is a root session and has no parent lead. Pass a handle or session ID instead of "parent".')
+            rawTo = me.parentID
+          }
+          const recipient = await resolve(rawTo)
           if (!recipient) throw new Error(`No live session matches "${input.to}". Run who to list them.`)
           if (recipient.info.id === context.sessionID) throw new Error("That is you.")
           const now = Date.now()
@@ -631,14 +691,14 @@ export default Plugin.define({
       editor.add({
         name: "board",
         description:
-          'Shared, schema-free key/value blackboard scoped to the current root session tree (shared by the root session and all of its subagents at any depth). Use action "set" to write/update/revive a key, "get" to read one key or list keys (with optional prefix), and "archive" to soft-archive a key without losing provenance. Boards go dormant after 48h of inactivity rather than being wiped, and revive automatically on any read or write.',
+          'Shared, schema-free key/value blackboard scoped to the current root session tree (shared by the root session and all of its subagents at any depth). Use "set" to write/update/revive a key, "get" to read one key or list keys (with optional prefix), "archive" to soft-archive a key with provenance, and "watch"/"unwatch" to opt in to non-polling fyi notifications when another session updates keys matching `prefix`. Boards go dormant after 48h of inactivity rather than being wiped, and revive automatically on any read or write.',
         input: {
           type: "object",
           properties: {
-            action: { type: "string", enum: ["get", "set", "archive"] },
+            action: { type: "string", enum: ["get", "set", "archive", "watch", "unwatch"] },
             key: { type: "string", description: "Key name (required for set/archive; optional exact lookup for get)." },
             value: { description: "Any JSON value or string to store (required for set)." },
-            prefix: { type: "string", description: "Optional key prefix filter for get." },
+            prefix: { type: "string", description: "Optional key prefix filter for get/watch/unwatch (empty string = all keys)." },
             includeArchived: { type: "boolean", description: "Include soft-archived keys in get (default false)." },
             note: { type: "string", description: "Optional reason/outcome note when archiving a key." },
             root: { type: "string", description: "Optional root session ID or handle to read another tree's board (read-only)." },
@@ -700,6 +760,7 @@ export default Plugin.define({
             await touchMeta()
             void rpc.events.emit("board_changed", { rootID: targetRoot }).catch(() => {})
             mirrorBoardToEventsd(targetRoot)
+            notifyBoardWatchers(targetRoot, item, context.sessionID, "set")
             return {
               content: JSON.stringify({
                 ok: true,
@@ -728,6 +789,7 @@ export default Plugin.define({
             await touchMeta()
             void rpc.events.emit("board_changed", { rootID: targetRoot }).catch(() => {})
             mirrorBoardToEventsd(targetRoot)
+            notifyBoardWatchers(targetRoot, item, context.sessionID, "archive")
             return {
               content: JSON.stringify({
                 ok: true,
@@ -736,6 +798,29 @@ export default Plugin.define({
                 item,
               }),
             }
+          }
+
+          if (action === "watch") {
+            const pref = typeof input.prefix === "string" ? input.prefix.trim() : ""
+            const wKey = boardWatchKey(targetRoot, context.sessionID)
+            const prev = (await ctx.storage.get(wKey)) as { sessionID: string; prefixes: string[] } | undefined
+            const prefixes = Array.from(new Set([...(prev?.prefixes ?? []), pref]))
+            await ctx.storage.set(wKey, { sessionID: context.sessionID, prefixes })
+            return { content: JSON.stringify({ ok: true, watching: prefixes, rootID: targetRoot }) }
+          }
+
+          if (action === "unwatch") {
+            const wKey = boardWatchKey(targetRoot, context.sessionID)
+            if (typeof input.prefix === "string" && input.prefix.trim()) {
+              const pref = input.prefix.trim()
+              const prev = (await ctx.storage.get(wKey)) as { sessionID: string; prefixes: string[] } | undefined
+              const next = (prev?.prefixes ?? []).filter((p) => p !== pref)
+              if (next.length) await ctx.storage.set(wKey, { sessionID: context.sessionID, prefixes: next })
+              else await ctx.storage.remove(wKey)
+              return { content: JSON.stringify({ ok: true, watching: next, rootID: targetRoot }) }
+            }
+            await ctx.storage.remove(wKey)
+            return { content: JSON.stringify({ ok: true, watching: [], rootID: targetRoot }) }
           }
 
           // action === "get"
