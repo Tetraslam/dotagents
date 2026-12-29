@@ -1,5 +1,5 @@
 ---
-description: General-purpose subagent using Gemini 4 Neon, Google's frontier model. Use for a second opinion from a different model family, or hard problems where an independent approach helps. Give it context and a goal; it figures out the rest.
+description: Frontier subagent (Gemini 4 Neon). Excels at orchestration, intent alignment, and non-visual/backend systems engineering, or a second opinion from Google's model family. Give it context and a goal; it figures out the rest.
 mode: subagent
 model: litellm/vertex_ai/gemini-4-neon
 permissions:

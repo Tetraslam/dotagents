@@ -1,5 +1,5 @@
 ---
-description: General-purpose subagent using GPT-6.3 Astra, OpenAI's frontier model. Use for a second opinion from a different model family, or hard problems where an independent approach helps. Give it context and a goal; it figures out the rest.
+description: Frontier subagent (GPT-6.3 Astra). Excels at deep technical, systems, visual/aesthetic, and CAD execution, or a second opinion from OpenAI's model family. Give it context and a goal; it figures out the rest.
 mode: subagent
 model: openai/gpt-6.3-astra
 permissions:

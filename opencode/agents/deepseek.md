@@ -1,5 +1,5 @@
 ---
-description: Fast, high-throughput DeepSeek v4.1 Flash worker subagent (Aire LiteLLM on the Aire tailnet, falling back to OpenRouter). Strong at bounded implementation, parallel recon, and mechanical verification; weak at visual/aesthetic judgment and cross-boundary architecture — never use it as a visual critic, and always review/prune its output in a frontier lead pass. Can only spawn other `deepseek` subagents.
+description: Fast, high-throughput DeepSeek v4.1 Flash worker subagent. Strong at bounded implementation, parallel recon, and mechanical verification; weak at visual/aesthetic judgment and cross-boundary architecture — never use it as a visual critic, and always review/prune its output in a frontier lead pass. Can only spawn other `deepseek` subagents.
 mode: subagent
 permissions:
   - action: subagent
