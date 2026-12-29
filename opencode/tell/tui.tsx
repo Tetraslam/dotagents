@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { createMemo, createSignal, For, onMount, Show } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { Tell } from "./rpc"
 
 // The approval half of tell's cosign, and its only prompt. The server part
@@ -259,12 +259,151 @@ export default Plugin.define({
       )
     }
 
+    const formatBoardVal = (val: unknown) => {
+      if (typeof val === "string") return val
+      try {
+        return JSON.stringify(val, null, 2)
+      } catch {
+        return String(val)
+      }
+    }
+
+    const BoardPanel = (props: { panel: any }) => {
+      const plugin = usePlugin()
+      const [boards, setBoards] = createSignal<any[]>([])
+      const [boardIdx, setBoardIdx] = createSignal(0)
+      const [keyIdx, setKeyIdx] = createSignal(0)
+      const [showArchived, setShowArchived] = createSignal(false)
+      const [sortMode, setSortMode] = createSignal<"recent" | "key">("recent")
+
+      const refresh = async (selectCurrent = false) => {
+        try {
+          const out = await tell.boards({ sessionID: props.panel.sessionID })
+          const list = Array.isArray(out?.boards) ? out.boards : []
+          setBoards(list)
+          if (selectCurrent && out?.currentRootID) {
+            const idx = list.findIndex((b: any) => b.rootID === out.currentRootID)
+            if (idx >= 0) setBoardIdx(idx)
+          }
+        } catch {}
+      }
+
+      onMount(() => {
+        void refresh(true)
+        const stop = tell.events.on("board_changed", () => void refresh(false))
+        onCleanup(() => stop())
+      })
+
+      const activeBoard = createMemo(() => {
+        const list = boards()
+        if (!list.length) return undefined
+        const i = Math.max(0, Math.min(boardIdx(), list.length - 1))
+        return list[i]
+      })
+
+      const visibleKeys = createMemo(() => {
+        const b = activeBoard()
+        if (!b || !Array.isArray(b.items)) return []
+        const filtered = b.items.filter((it: any) => showArchived() || !it.archived)
+        if (sortMode() === "recent") {
+          return filtered.slice().sort((a: any, b2: any) => (b2.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.key.localeCompare(b2.key))
+        }
+        return filtered.slice().sort((a: any, b2: any) => a.key.localeCompare(b2.key))
+      })
+
+      const activeItem = createMemo(() => {
+        const list = visibleKeys()
+        if (!list.length) return undefined
+        const i = Math.max(0, Math.min(keyIdx(), list.length - 1))
+        return list[i]
+      })
+
+      plugin.keymap.layer(() => ({
+        commands: [
+          { id: "tell.board.prev", bind: "k", run: () => setKeyIdx((i) => Math.max(0, i - 1)) },
+          { id: "tell.board.next", bind: "j", run: () => setKeyIdx((i) => Math.min(Math.max(0, visibleKeys().length - 1), i + 1)) },
+          {
+            id: "tell.board.switch",
+            bind: "t",
+            run: () => {
+              const n = boards().length
+              if (n > 1) {
+                setBoardIdx((i) => (i + 1) % n)
+                setKeyIdx(0)
+              }
+            },
+          },
+          { id: "tell.board.archived", bind: "a", run: () => { setShowArchived((v) => !v); setKeyIdx(0) } },
+          { id: "tell.board.sort", bind: "s", run: () => { setSortMode((m) => (m === "recent" ? "key" : "recent")); setKeyIdx(0) } },
+          { id: "tell.board.refresh", bind: "r", run: () => void refresh(false) },
+          { id: "tell.board.fullscreen", bind: "f", run: () => props.panel.toggleFullscreen() },
+          { id: "tell.board.close", bind: "escape", run: () => props.panel.close() },
+        ],
+      }))
+
+      const windowStart = createMemo(() => Math.max(0, keyIdx() - 4))
+      const sliceKeys = createMemo(() => visibleKeys().slice(windowStart(), windowStart() + 10))
+
+      return (
+        <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} gap={1}>
+          <Show
+            when={activeBoard()}
+            fallback={<text fg={plugin.theme.text.muted ?? plugin.theme.text.base}>No blackboards yet. Call tools.board to start one.</text>}
+          >
+            {(b) => (
+              <>
+                <text fg={plugin.theme.text.base}>
+                  <b>Board ({boardIdx() + 1}/{boards().length}): {b().title || b().rootID}</b>
+                </text>
+                <text fg={plugin.theme.text.muted ?? plugin.theme.text.base}>
+                  {b().activeCount} active / {b().totalCount} total · sort:{sortMode()}{showArchived() ? " · +archived" : ""}{b().dormant ? " · dormant" : ""}
+                </text>
+                <box flexDirection="column">
+                  <For each={sliceKeys()}>
+                    {(item, i) => {
+                      const realIdx = () => windowStart() + i()
+                      return (
+                        <text fg={realIdx() === keyIdx() ? plugin.theme.text.accent ?? plugin.theme.text.base : plugin.theme.text.base}>
+                          {realIdx() === keyIdx() ? "▸ " : "  "}
+                          {item.key} (r{item.rev}){item.archived ? " [arch]" : ""}
+                        </text>
+                      )
+                    }}
+                  </For>
+                </box>
+                <Show when={activeItem()}>
+                  {(sel) => (
+                    <scrollbox flexGrow={1} focused>
+                      <text fg={plugin.theme.text.muted ?? plugin.theme.text.base}>
+                        {sel().handle} · rev {sel().rev}
+                      </text>
+                      <text fg={plugin.theme.text.base} wrapMode="word">
+                        {formatBoardVal(sel().value)}
+                      </text>
+                    </scrollbox>
+                  )}
+                </Show>
+              </>
+            )}
+          </Show>
+          <text fg={plugin.theme.text.muted ?? plugin.theme.text.base}>
+            j/k keys · t switch board · s sort · a archived · ↑↓ scroll · f full · esc close
+          </text>
+        </box>
+      )
+    }
+
     context.ui.slot({
       append: "session.panel",
       render: (panel: any) => (
-        <Show when={panel.name === "dotagents.tell.inbox"}>
-          <InboxPanel panel={panel} />
-        </Show>
+        <>
+          <Show when={panel.name === "dotagents.tell.inbox"}>
+            <InboxPanel panel={panel} />
+          </Show>
+          <Show when={panel.name === "dotagents.tell.board"}>
+            <BoardPanel panel={panel} />
+          </Show>
+        </>
       ),
     } as any)
 
@@ -294,6 +433,18 @@ export default Plugin.define({
             const current = context.ui.panel.current()
             if (current?.name === "dotagents.tell.inbox") context.ui.panel.close()
             else context.ui.panel.open("dotagents.tell.inbox")
+          },
+        },
+        {
+          id: "tell.board.open",
+          title: "Inspect live session blackboards",
+          group: "Tell",
+          palette: true,
+          slash: { name: "board", aliases: ["boards"] },
+          run: () => {
+            const current = context.ui.panel.current()
+            if (current?.name === "dotagents.tell.board") context.ui.panel.close()
+            else context.ui.panel.open("dotagents.tell.board")
           },
         },
       ],

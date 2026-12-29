@@ -15,6 +15,7 @@ import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { renderBoardHtml } from "./board-ui.mjs"
 
 const execFileAsync = promisify(execFile)
 
@@ -186,13 +187,13 @@ function loadSkillFile(skillPath) {
   }
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolveBody, reject) => {
     const chunks = []
     let total = 0
     req.on("data", (chunk) => {
       total += chunk.length
-      if (total > MAX_BODY_BYTES) {
+      if (total > maxBytes) {
         req.destroy()
         reject(new Error("Request body too large"))
         return
@@ -361,6 +362,7 @@ export function createEventBus(options = {}) {
     options.statePath ??
     join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "eventsd", "events.jsonl")
   const watchesPath = statePath ? join(dirname(statePath), "watches.json") : null
+  const boardsPath = statePath ? join(dirname(statePath), "boards.json") : null
   const skillPath = options.skillPath !== undefined ? options.skillPath : DEFAULT_SKILL_PATH
   const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS
   const startedAt = Date.now()
@@ -370,6 +372,44 @@ export function createEventBus(options = {}) {
   const streams = new Set()
   const tokens = new Map() // token -> { topic, source, expiresAt }
   const activeWatches = new Map() // id -> { id, kind, topic, startedAt, deadlineAt, meta, spec, cancel }
+  const boards = new Map() // rootID -> BoardSnapshot
+  const boardStreams = new Set()
+
+  if (boardsPath && existsSync(boardsPath)) {
+    try {
+      const saved = JSON.parse(readFileSync(boardsPath, "utf8"))
+      if (Array.isArray(saved)) {
+        for (const b of saved) {
+          if (b && typeof b.rootID === "string") boards.set(b.rootID, b)
+        }
+      }
+    } catch {}
+  }
+
+  function persistBoards() {
+    if (!boardsPath) return
+    try {
+      mkdirSync(dirname(boardsPath), { recursive: true })
+      writeFileSync(boardsPath, JSON.stringify(listBoards(), null, 2) + "\n", "utf8")
+    } catch {}
+  }
+
+  function listBoards() {
+    return Array.from(boards.values()).sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0))
+  }
+
+  function broadcastBoard(payload) {
+    const line = `data: ${JSON.stringify(payload)}\n\n`
+    for (const s of boardStreams) s.write(line)
+  }
+
+  function upsertBoardSnapshot(snap) {
+    if (!snap || typeof snap.rootID !== "string" || !snap.rootID.trim()) return null
+    boards.set(snap.rootID, snap)
+    persistBoards()
+    broadcastBoard({ type: "update", rootID: snap.rootID, board: snap })
+    return snap
+  }
 
   function persistWatches() {
     if (!watchesPath) return
@@ -1143,6 +1183,70 @@ export function createEventBus(options = {}) {
       }
     }
 
+    if ((url.pathname === "/board" || url.pathname === "/board/") && req.method === "GET") {
+      const html = renderBoardHtml()
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-length": Buffer.byteLength(html),
+        "cache-control": "no-store",
+      })
+      res.end(html)
+      return
+    }
+
+    if (url.pathname === "/board/api" && req.method === "GET") {
+      return sendJson(res, 200, { boards: listBoards() }, { "cache-control": "no-store" })
+    }
+
+    if (url.pathname === "/board/stream" && req.method === "GET") {
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+      })
+      const handle = {
+        write: (line) => {
+          if (!res.writableEnded && !res.destroyed) res.write(line)
+        },
+        close: () => res.end(),
+      }
+      boardStreams.add(handle)
+      handle.write(`data: ${JSON.stringify({ type: "snapshot", boards: listBoards() })}\n\n`)
+      const hb = setInterval(() => handle.write(`: heartbeat\n\n`), heartbeatMs)
+      hb.unref?.()
+      const cleanup = () => {
+        clearInterval(hb)
+        boardStreams.delete(handle)
+      }
+      req.on("close", cleanup)
+      res.on("close", cleanup)
+      res.on("error", cleanup)
+      return
+    }
+
+    if (url.pathname === "/board/sync" && req.method === "POST") {
+      if (req.headers.origin) {
+        return sendJson(res, 403, { ok: false, error: "browser origins cannot mutate board mirror" })
+      }
+      try {
+        const body = await readJsonBody(req, 16 * 1024 * 1024)
+        if (Array.isArray(body.boards)) {
+          for (const b of body.boards) {
+            if (b && typeof b.rootID === "string") boards.set(b.rootID, b)
+          }
+          persistBoards()
+          broadcastBoard({ type: "snapshot", boards: listBoards() })
+          return sendJson(res, 200, { ok: true, count: boards.size })
+        }
+        const saved = upsertBoardSnapshot(body)
+        if (!saved) return sendJson(res, 400, { ok: false, error: "missing rootID" })
+        return sendJson(res, 200, { ok: true, rootID: saved.rootID })
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message })
+      }
+    }
+
     if (url.pathname === "/events" && req.method === "GET") {
       const items = recent({
         topic: url.searchParams.get("topic") || undefined,
@@ -1170,6 +1274,8 @@ export function createEventBus(options = {}) {
         for (const w of activeWatches.values()) w.cancel(true)
         for (const s of streams) s.close()
         streams.clear()
+        for (const s of boardStreams) s.close()
+        boardStreams.clear()
         server.close(() => done())
       }),
   }

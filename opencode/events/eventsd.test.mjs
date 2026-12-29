@@ -359,3 +359,42 @@ test("persisted watches restore automatically after eventsd restart", async () =
   }
 })
 
+test("board mirror sync, read-only HTML/API, and origin rejection", async () => {
+  const { url, cleanup } = await startBus()
+  try {
+    const blocked = await fetch(`${url}/board/sync`, {
+      method: "POST",
+      headers: { origin: "https://evil.example", "content-type": "application/json" },
+      body: JSON.stringify({ rootID: "ses_evil", lastActivityAt: Date.now(), dormant: false, activeCount: 1, totalCount: 1, items: [] }),
+    })
+    assert.equal(blocked.status, 403)
+
+    const ok = await fetch(`${url}/board/sync`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        rootID: "ses_demo",
+        title: "Demo Swarm",
+        directory: "/home/tetraslam/Programming/demo",
+        lastActivityAt: Date.now(),
+        dormant: false,
+        activeCount: 1,
+        totalCount: 1,
+        items: [{ key: "squad1/status", value: { status: "green" }, rev: 1, by: "ses_w1", handle: "demo › w1", updatedAt: Date.now() }],
+      }),
+    })
+    assert.equal(ok.status, 200)
+
+    const api = await (await fetch(`${url}/board/api`)).json()
+    assert.equal(api.boards.length, 1)
+    assert.equal(api.boards[0].rootID, "ses_demo")
+
+    const page = await fetch(`${url}/board`)
+    assert.equal(page.status, 200)
+    const html = await page.text()
+    assert.match(html, /EventSource/)
+  } finally {
+    await cleanup()
+  }
+})
+

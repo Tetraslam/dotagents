@@ -40,8 +40,8 @@ import { Tell } from "./rpc"
 // Options: liveHours (default 12): sessions active within this window count
 // as live. cosignMinutes (default 10): how long a cosign waits for the user.
 
-type Options = { liveHours?: number; cosignMinutes?: number; boardDormantHours?: number }
-type BoardMeta = { rootID: string; createdAt: number; lastActivityAt: number }
+type Options = { liveHours?: number; cosignMinutes?: number; boardDormantHours?: number; eventsUrl?: string }
+type BoardMeta = { rootID: string; createdAt: number; lastActivityAt: number; title?: string; directory?: string }
 type BoardItem = {
   key: string
   value: unknown
@@ -209,6 +209,81 @@ export default Plugin.define({
     const boardMetaKey = (rootID: string) => `board-meta:${rootID}`
     const boardItemPrefix = (rootID: string) => `board-item:${rootID}:`
     const boardItemKey = (rootID: string, key: string) => `board-item:${rootID}:${key}`
+    const eventsUrl = (options.eventsUrl ?? process.env.EVENTS_URL ?? "http://127.0.0.1:4731").replace(/\/+$/, "")
+
+    const buildBoardSnapshot = async (rootID: string, metaIn?: BoardMeta) => {
+      const meta = metaIn ?? ((await ctx.storage.get(boardMetaKey(rootID))) as BoardMeta | undefined)
+      if (!meta) return null
+      let title = meta.title
+      let directory = meta.directory
+      if (!title || !directory) {
+        const info = await get(rootID).catch(() => undefined)
+        if (info) {
+          title = title || String(info.title ?? "")
+          directory = directory || String(info.location?.directory ?? "")
+        }
+      }
+      const page = await ctx.storage.scan({ prefix: boardItemPrefix(rootID), limit: 500 })
+      const items = page.entries
+        .map((e) => e.value as BoardItem)
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.key.localeCompare(b.key))
+      const activeCount = items.filter((it) => !it.archived).length
+      const dormant = Date.now() - meta.lastActivityAt > boardDormantMs
+      return {
+        rootID,
+        ...(title ? { title } : {}),
+        ...(directory ? { directory } : {}),
+        createdAt: meta.createdAt,
+        lastActivityAt: meta.lastActivityAt,
+        dormant,
+        activeCount,
+        totalCount: items.length,
+        items,
+      }
+    }
+
+    const listAllBoards = async () => {
+      const page = await ctx.storage.scan({ prefix: "board-meta:", limit: 200 })
+      const snaps = await Promise.all(
+        page.entries.map((entry) => {
+          const meta = entry.value as BoardMeta
+          return buildBoardSnapshot(meta.rootID, meta).catch(() => null)
+        }),
+      )
+      return snaps
+        .filter((s): s is NonNullable<typeof s> => Boolean(s && s.totalCount > 0))
+        .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+    }
+
+    const mirrorBoardToEventsd = (rootID: string) => {
+      void (async () => {
+        try {
+          const snap = await buildBoardSnapshot(rootID)
+          if (!snap) return
+          await fetch(`${eventsUrl}/board/sync`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(snap),
+            signal: AbortSignal.timeout(2_500),
+          })
+        } catch {}
+      })()
+    }
+
+    const mirrorAllBoardsToEventsd = () => {
+      void (async () => {
+        try {
+          const all = await listAllBoards()
+          if (!all.length) return
+          await fetch(`${eventsUrl}/board/sync`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ boards: all }),
+            signal: AbortSignal.timeout(4_000),
+          })
+        } catch {}
+      })()
+    }
 
     const boardSummary = async (rootID: string) => {
       const meta = (await ctx.storage.get(boardMetaKey(rootID))) as BoardMeta | undefined
@@ -235,7 +310,18 @@ export default Plugin.define({
         await ctx.storage.set(key, { ...record, status: input.approve === true ? "approved" : "rejected" })
         return { accepted: true }
       },
+      boards: async (input: any) => {
+        const all = await listAllBoards()
+        let currentRootID: string | undefined
+        if (input?.sessionID) {
+          currentRootID = (await origin(String(input.sessionID)).catch(() => undefined))?.rootID
+        }
+        return { ...(currentRootID ? { currentRootID } : {}), boards: all }
+      },
     } as any)
+
+    // Push existing persisted boards to eventsd once at startup so mobile /board is populated immediately.
+    mirrorAllBoardsToEventsd()
 
     // Waits for the user's answer to a cosign; any outcome but approval throws.
     const cosign = async (request: Omit<Cosign, "status">, signal?: AbortSignal) => {
@@ -576,10 +662,21 @@ export default Plugin.define({
           const wasDormant = Boolean(existingMeta && now - existingMeta.lastActivityAt > boardDormantMs)
 
           const touchMeta = async () => {
+            let title = existingMeta?.title
+            let directory = existingMeta?.directory
+            if (!title || !directory) {
+              const info = await get(targetRoot).catch(() => undefined)
+              if (info) {
+                title = title || String(info.title ?? "")
+                directory = directory || String(info.location?.directory ?? "")
+              }
+            }
             const next: BoardMeta = {
               rootID: targetRoot,
               createdAt: existingMeta?.createdAt ?? now,
               lastActivityAt: now,
+              ...(title ? { title } : {}),
+              ...(directory ? { directory } : {}),
             }
             await ctx.storage.set(metaKey, next)
             return next
@@ -601,6 +698,8 @@ export default Plugin.define({
             }
             await ctx.storage.set(storageKey, item)
             await touchMeta()
+            void rpc.events.emit("board_changed", { rootID: targetRoot }).catch(() => {})
+            mirrorBoardToEventsd(targetRoot)
             return {
               content: JSON.stringify({
                 ok: true,
@@ -627,6 +726,8 @@ export default Plugin.define({
             }
             await ctx.storage.set(storageKey, item)
             await touchMeta()
+            void rpc.events.emit("board_changed", { rootID: targetRoot }).catch(() => {})
+            mirrorBoardToEventsd(targetRoot)
             return {
               content: JSON.stringify({
                 ok: true,
