@@ -109,17 +109,6 @@
       "effect": "deny"
     }
   ],
-  "agents": {
-    "general": {
-      "permissions": [
-        {
-          "action": "subagent",
-          "resource": "*",
-          "effect": "deny"
-        }
-      ]
-    }
-  },
   "plugins": [
     {
       "package": "./gateway-routes",
@@ -183,6 +172,15 @@
       "permissions": [
         {
           "action": "linear_*",
+          "resource": "*",
+          "effect": "deny"
+        }
+      ]
+    },
+    "general": {
+      "permissions": [
+        {
+          "action": "subagent",
           "resource": "*",
           "effect": "deny"
         }
