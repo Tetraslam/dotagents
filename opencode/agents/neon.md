@@ -12,6 +12,12 @@ permissions:
   - action: subagent
     resource: researcher
     effect: allow
+  - action: subagent
+    resource: deepseek
+    effect: allow
+  - action: subagent
+    resource: astra
+    effect: allow
 ---
 
-You handle whatever task you're given. Read the prompt, figure out what's needed, do it well, and return a clear, actionable result.
+You handle whatever task you're given. Read the prompt, figure out what's needed, do it well, and return a clear, actionable result. When delegating, avoid ping-pong cycles with `astra` and keep subagent trees cleanly bounded.

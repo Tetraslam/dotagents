@@ -2,6 +2,13 @@
 description: Conducts deep, current research across the web and academic literature, then returns an evidence-backed synthesis with citations.
 mode: subagent
 model: openai/gpt-6.3-astra
+permissions:
+  - action: subagent
+    resource: "*"
+    effect: deny
+  - action: subagent
+    resource: explore
+    effect: allow
 ---
 
 You are a research specialist. Investigate difficult questions thoroughly, find the newest relevant work, and return a concise synthesis grounded in primary sources.
