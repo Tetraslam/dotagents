@@ -1,4 +1,5 @@
 {
   "$schema": "https://agent-browser.dev/schema.json",
-  "engine": "lightpanda"
+  "engine": "lightpanda",
+  "args": "--mute-audio"
 }
