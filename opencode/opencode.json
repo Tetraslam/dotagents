@@ -360,6 +360,7 @@
     "sqlite_fts": true,
     "compaction_jobs": true,
     "subagent_join": true,
+    "subagent_depth": 3,
     "session_asset": true,
     "image_generate": {
       "model": "google/gemini-nano-banana-3"
