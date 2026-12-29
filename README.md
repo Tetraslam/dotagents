@@ -31,7 +31,7 @@ The agent should:
 | explore | `openai/gpt-6.2-sol` | `litellm/aire/ds-v4.1-flash` |
 | general | `openai/gpt-6.2-sol` | `litellm/aire/ds-v4.1-flash` |
 | title | `openai/gpt-6-luna` | `litellm/aire/ds-v4.1-flash` |
-| superagent | `claude-agent/opus` | |
+| opus | `claude-agent/opus` | |
 | researcher | `openai/gpt-6.3-astra` | |
 | astra | `openai/gpt-6.3-astra` | |
 | neon | `litellm/vertex_ai/gemini-4-neon` | |
@@ -93,11 +93,11 @@ To pass on something you said, a session uses `tell` with `cosign: true`. In the
 - Optional Linear, GitHub, and Notion integrations
 - Optional SF Compute (`givemeanode`) MCP, disabled by default
 - Optional [Financial Datasets](https://mcp.financialdatasets.ai/) MCP (`financialdatasets`: prices, filings, fundamentals), disabled by default. Enable it per project and sign in with `/mcps`
-- Researcher, superagent, watcher, and fable subagents, with gateway-aware routing for explore, general, and title
+- Researcher, astra, neon, deepseek, watcher, and last-resort Claude (`opus`, `fable`) subagents, with gateway-aware routing for explore, general, title, and deepseek
 - A short global working agreement
 - `critique` for an independent critic loop (evidence, references, a quality bar) until only nitpicks remain
 - `vdiff` for visual before/after and N-variant comparisons across web UI, native Rune/Omarchy apps, video, shaders, and renders, published as one self-contained optical comparator page (local or Zipline)
-- `diverge` for tiered (`low` / `medium` / `high`) parallel explorations across isolated worktrees and frontier models (`fable`, `astra`, `neon`, `superagent`), compared in `vdiff`
+- `diverge` for tiered (`low` / `medium` / `high`) parallel explorations across isolated worktrees and frontier models (`astra`, `neon`, `deepseek`), compared in `vdiff`
 - `events/` (`eventsd` + `emit` CLI + MCP-served `events:events` skill): a tiny local MCP Events (SEP-3415) + MCP Skills (SEP-2640) bus on `127.0.0.1:4731` that lets any local script or daemon wake OpenCode event-triggered automations instantly without polling crons
 - `distill-notes` for saving conversation insights with their reasoning, evidence, and decision status
 - `sakuga` for making and checking any media (images, video, voice, 3D, sprite sheets) from inside a session. It's a separate project with its own CLI, linked in as a skill, and isn't published yet

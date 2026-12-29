@@ -13,9 +13,9 @@ Pick the tier that fits the stakes. Do not silently downgrade `high` out of cost
 
 | Tier | Subagents per direction | Total branches (for `N` directions) | When to use |
 | --- | --- | --- | --- |
-| **low** | 1 × `superagent` | `1 × N` | Small components, quick copy/layout variations, low-stakes implementation options. |
-| **medium** | 1 × `fable`, 1 × `astra`, 1 × `neon` | `3 × N` | Default for real design or architecture choices: new screens, redesigns, non-trivial tradeoffs where model families diverge meaningfully. |
-| **high** | 2 × `fable`, 2 × `astra`, 2 × `neon`, 2 × `superagent` | `8 × N` | **Trigger this for flagship work**: first impression of a new app/product, launch pages, core interaction patterns, visual identity/hero surfaces, foundational architecture you'll live with for months, or whenever `medium` came back flat/safe. Even two runs of the same model on the same direction explore meaningfully different seeds — give the two copies distinct angles or constraints so they don't collapse together. |
+| **low** | 1 × `deepseek` or `astra` | `1 × N` | Small components, quick copy/layout variations, low-stakes implementation options. |
+| **medium** | 1 × `astra`, 1 × `neon`, 1 × `deepseek` | `3 × N` | Default for real design or architecture choices: new screens, redesigns, non-trivial tradeoffs where model families diverge meaningfully. |
+| **high** | 2 × `astra`, 2 × `neon`, 2 × `deepseek` | `6 × N` | **Trigger this for flagship work**: first impression of a new app/product, launch pages, core interaction patterns, visual identity/hero surfaces, foundational architecture you'll live with for months, or whenever `medium` came back flat/safe. Even two runs of the same model on the same direction explore meaningfully different seeds — give the two copies distinct angles or constraints so they don't collapse together. |
 
 If the user names a tier (`low`, `medium`, `high`), follow it. Otherwise choose honestly from the table above and state the tier and branch count briefly before spawning (e.g. `high tier: 2 directions × 8 = 16 branches`).
 

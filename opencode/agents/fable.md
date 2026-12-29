@@ -1,5 +1,5 @@
 ---
-description: General-purpose subagent using fable, the current sota model in the world and extremely brilliant for particularly hard situations. Use sparingly when stuck. Give it context and a goal; it figures out the rest.
+description: General-purpose subagent using Claude Fable. Do NOT use for anything even mildly sensitive, and use ONLY as a last resort when for some completely unforeseen reason `astra`, `neon`, and `deepseek` are not enough. Give it context and a goal; it figures out the rest.
 mode: subagent
 model: claude-agent/fable
 permissions:
@@ -13,7 +13,7 @@ permissions:
     resource: researcher
     effect: allow
   - action: subagent
-    resource: superagent
+    resource: opus
     effect: allow
 ---
 
